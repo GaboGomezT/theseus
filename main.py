@@ -10,7 +10,24 @@ import anthropic
 #   2. A Python function we run when Claude asks for it
 
 
+# ---------- Guardrail ----------
+# Claude picks the paths, so we check every path in *our* code before touching the disk.
+# Telling Claude "please don't read .env" in a prompt isn't enough; this is enforced.
+
+
+def is_blocked(path):
+    # realpath resolves "../", "./x/../.env" and symlinks, so tricks like a link pointing at .env are caught
+    name = os.path.basename(os.path.realpath(path))
+    return name == ".env" or name.startswith(".env.")  # .env, .env.local, .env.production, ...
+
+
+def check_allowed(path):
+    if is_blocked(path):
+        raise PermissionError(f"access denied: {path}")
+
+
 def read_file(input):
+    check_allowed(input["path"])
     with open(input["path"]) as f:
         return f.read()
 
@@ -34,7 +51,7 @@ READ_FILE_DEFINITION = {
     },
 }
 
-SKIP_DIRS = {".git", ".venv", "__pycache__", ".env"}  # thousands of files Claude doesn't need to see
+SKIP_DIRS = {".git", ".venv", "__pycache__"}  # thousands of files Claude doesn't need to see
 
 
 def list_files(input):
@@ -45,6 +62,8 @@ def list_files(input):
         for d in dirnames:
             files.append(os.path.relpath(os.path.join(dirpath, d), root) + "/")  # trailing / = directory
         for f in filenames:
+            if is_blocked(os.path.join(dirpath, f)):
+                continue  # don't even reveal that it exists
             files.append(os.path.relpath(os.path.join(dirpath, f), root))
     return json.dumps(sorted(files))
 
@@ -75,6 +94,7 @@ def edit_file(input):
 
     if not path or old_str == new_str:
         raise ValueError("invalid input parameters")
+    check_allowed(path)  # editing could also leak it ("is old_str in the file?") or overwrite it
 
     # File doesn't exist + nothing to replace = create it
     if not os.path.exists(path):
