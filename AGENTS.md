@@ -12,9 +12,33 @@ An interview challenge for Arkham: build a multi-agent "Research Agent Teams" ha
 - **Progress checklist** (below): tick an item only after it has been shown working, or, for decisions, after the decision is made and logged.
 - **Decision log** (`DECISIONS.md`): add an entry every time the owner makes an engineering decision, in their words, using the template in that file. Code should be traceable to a decision ID.
 
+## Requirements
+
+**[A] Arkham's explicit requirements** (from the challenge doc):
+- **A1** Planning → PRD → Spec → Implementation flow, producing a minimum viable solution; research on files or the web
+- **A2** All interaction goes through a streaming orchestrator agent
+- **A3** The orchestrator has ≥3 expert agents (the choice of roles is evaluated)
+- **A4** Each expert has a log trail, exception handling and a traceback system
+- **A5** Validation rules plus an auditor agent that sweeps the steps
+- **A6** A prompt entry point (CLI or simple UI) with response validation; the user can view what was implemented and ask for changes
+- **A7** Delegation, task tracking, auditing and re-running are implemented by us (highest weight); libraries only handle LLM serving and connection
+- **A8** A well-structured, readable Python codebase
+- **A9** Presentation: live demo including Q&A through the system; architecture, performance and future improvements
+- **A10** Bonuses (optional): memory, self-improvement, agent hooks, low-level harnesses, gateway control, remote access, open-source or local models, security harnesses
+
+**[E] Ways to demonstrate them, suggested by an independent evaluator** (not Arkham requirements):
+- The first runnable milestone exercises failure and recovery: delegation, tracking, auditing and re-running together
+- An inspectable attempt record: the expert's brief, the auditor's evidence, the feedback given to the retry, the accept/stop reason
+- A tests-pass-but-wrong case: the spec drops a PRD requirement; the auditor finds the earliest affected step and only downstream work re-runs
+- Research that visibly shapes the product: a mock DB with an unexpected field name, traceable to the generated API
+- A single interaction path: submit, follow progress, inspect, ask, approve and request changes from one streaming entry point
+- Presentation: per-stage elapsed time; the live question "Why did you re-run that task, and what changed on the second attempt?"; one limitation and how to address it
+
 ## Progress checklist
 
-Requirement tags: **[A]** = Arkham's explicit requirement (A1–A10), **[E]** = an evaluator-suggested way to demonstrate it. Each milestone ends with a question the owner must be able to defend.
+Requirement tags refer to the lists above. Each milestone ends with a question the owner must be able to defend.
+
+**When a milestone is done:** every acceptance item can be shown live from a fresh run, and the owner can answer the milestone's question without notes. The rationales in `DECISIONS.md` become the presentation's architecture slides.
 
 ### M0 Control-flow ownership · A7, A8
 - [ ] Decide framework vs own harness, and log the rationale
