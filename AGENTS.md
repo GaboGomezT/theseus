@@ -1,0 +1,90 @@
+# AGENTS.md
+
+This file provides guidance to AI coding agents (Claude Code, Codex, ...) working in this repository.
+
+## What this repo is
+
+An interview challenge for Arkham: build a multi-agent "Research Agent Teams" harness (Planning → PRD → Spec → Implementation, a streaming orchestrator, ≥3 expert agents, an auditor with validation rules, and re-run logic). The challenge stresses that **delegation, task tracking, auditing and re-running must be hand-built**; libraries should only handle LLM calls.
+
+**How we work:** the repo owner makes every engineering decision. Present the options and trade-offs, wait for a decision, then implement it in **small reviewable chunks**, stopping after each one. Don't make design choices that weren't discussed, and don't skip ahead to later milestones. Commit directly on `main`, and only when asked.
+
+**Keep two records up to date:**
+- **Progress checklist** (below): tick an item only after it has been shown working, or, for decisions, after the decision is made and logged.
+- **Decision log** (`DECISIONS.md`): add an entry every time the owner makes an engineering decision, in their words, using the template in that file. Code should be traceable to a decision ID.
+
+## Progress checklist
+
+Requirement tags: **[A]** = Arkham's explicit requirement (A1–A10), **[E]** = an evaluator-suggested way to demonstrate it. Each milestone ends with a question the owner must be able to defend.
+
+### M0 Control-flow ownership · A7, A8
+- [ ] Decide framework vs own harness, and log the rationale
+- Defend: "Which parts of the orchestration did you write, and which did a library do?"
+
+### M1 Minimal working version with failure and recovery · A3, A5, A7 · [E]
+- [ ] Orchestrator delegates a small task to ≥1 expert, and the auditor reviews its work
+- [ ] Attempt 1 is rejected and attempt 2 is accepted
+- [ ] A second run hits the retry budget and stops with a reason
+- [ ] The persisted run record shows: the expert's brief, the auditor's evidence, the feedback injected into the retry, and the accept/stop reason
+- Defend: "What ends the retry loop, and how does the orchestrator decide between accept, retry and stop?"
+
+### M2 Observability, exceptions, crash recovery · A4, A7
+- [ ] Per-expert log trail, linked to run, task and attempt
+- [ ] An injected tool exception and a simulated API failure are each logged with a traceback, and each ends in the status your policy says
+- [ ] A task killed after writing its artifact (but before being marked complete) either recovers safely or stops with an accurate status and a next action
+- [ ] After that crash, the edit appears only once, and the task can't complete without passing validation
+- Defend: "Which failures go to the model, which are retried by code, which stop the run? What does the harness believe about a task that died mid-attempt?"
+
+### M3 Full phase flow with ≥3 experts · A1, A3
+- [ ] Plan → PRD → Spec → Implementation runs end to end
+- [ ] Each artifact can be traced to the task/attempt/expert that produced it and to the upstream artifact it was based on
+- Defend: "Why this split of experts? What can each one do that the others can't?"
+
+### M4 Research shapes the product · A1 · [E]
+- [ ] An input file hides a detail (e.g. an unexpected field name in a mock DB)
+- [ ] You can trace the research finding → the spec line that cites it → a query against the generated API that works because of it
+- Defend: "How does a finding travel to the implementer, and how would you notice if it got lost?"
+
+### M5 Cross-phase audit: tests pass but the result is wrong · A5, A7 · [E]
+- [ ] Scenario: the PRD requires date filtering, the spec drops it, and every spec-derived test passes
+- [ ] The auditor flags the omission and names the earliest affected step
+- [ ] Only that step and the work downstream of it re-run
+- Defend: "How does the auditor detect what tests can't, and how do you decide what to invalidate?"
+
+### M6 One streaming entry point for everything · A2, A6 · [E]
+- [ ] From a single session: submit a task, follow progress, inspect what was implemented, ask a question, request a change
+- [ ] Command approvals go through the orchestrator stream; no tool calls `input()`
+- [ ] A change request re-enters the flow at the right phase
+- Defend: "Where does an approval request go, and what state is the run in while it waits?"
+
+### M7 Safety / bonus (optional) · A10
+- [ ] The implementer's code runs in an isolated workspace
+- [ ] An attempt to read secrets is blocked and logged
+- Defend: "What is your threat model for code the implementer writes and runs?"
+
+### M8 Presentation · A9 · [E]
+- [ ] Rehearsed live run with a forced audit failure + re-run and a change request
+- [ ] Live Q&A answered through the system
+- [ ] Architecture walkthrough grounded in that run's records
+- [ ] Total and per-stage elapsed time reported
+- [ ] One limitation, with a concrete mitigation
+- Defend (live): "Why did you re-run that task, and what changed on the second attempt?"
+
+## Commands
+
+```bash
+uv sync                               # install deps (Python >= 3.14, anthropic SDK)
+uv run main.py                        # start the interactive agent (needs ANTHROPIC_API_KEY)
+uv run --env-file .env main.py        # outside VS Code: load the key from .env
+```
+
+VS Code injects `.env` into its terminals automatically (`python.terminal.useEnvFile` in `.vscode/settings.json`); the code itself doesn't load `.env`. There are no tests or linters set up yet.
+
+## Current architecture (`main.py`)
+
+A single hand-written agent, the starting point for the harness:
+
+- **Tools come in two parts:** a JSON-schema definition sent to the model (`*_DEFINITION`, collected in `TOOLS`) and a Python function (registered by name in `TOOL_FUNCTIONS`). Adding a tool means adding to both; the loop doesn't change.
+- **The agent loop** (`main()`): it keeps the full `conversation` list and resends it every turn, because the API is stateless. Whenever a response contains `tool_use` blocks, it runs them through `execute_tool()`, appends the `tool_result`s as a `user` turn, and calls the model again without prompting the human (`read_user_input` flag). Tool exceptions become `is_error` results, so the model sees them and can recover.
+- **The guardrail lives in code, not the prompt:** `is_blocked()`/`check_allowed()` deny `.env*` files (resolved through `realpath`) in `read_file`, `list_files` and `edit_file`.
+- **`run_command`** asks for y/N approval through `input()` inside the tool. That is a second interaction path that bypasses any orchestrator; the plan (M6) requires routing approvals through the single streaming entry point. Tool functions take a parameter named `input`, which shadows the builtin, so the builtin is aliased as `input_fn`.
+- The model is `claude-sonnet-5-5`, which the owner chose on purpose; keep it.
