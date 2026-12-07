@@ -41,7 +41,7 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 **When a milestone is done:** every acceptance item can be shown live from a fresh run, and the owner can answer the milestone's question without notes. The rationales in `DECISIONS.md` become the presentation's architecture slides.
 
 ### M0 Control-flow ownership · A7, A8
-- [ ] Decide framework vs own harness, and log the rationale
+- [x] Decide framework vs own harness, and log the rationale (D-001)
 - Defend: "Which parts of the orchestration did you write, and which did a library do?"
 
 ### M1 Minimal working version with failure and recovery · A3, A5, A7 · [E]
