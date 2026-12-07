@@ -14,7 +14,7 @@ An interview challenge for Arkham: build a multi-agent "Research Agent Teams" ha
 
 ## Requirements
 
-**[A] Arkham's explicit requirements** (from the challenge doc):
+**[A] Arkham's explicit requirements** (summarized from the challenge doc; the original text is in `CHALLENGE.md`, and it wins if the two disagree):
 - **A1** Planning → PRD → Spec → Implementation flow, producing a minimum viable solution; research on files or the web
 - **A2** All interaction goes through a streaming orchestrator agent
 - **A3** The orchestrator has ≥3 expert agents (the choice of roles is evaluated)
