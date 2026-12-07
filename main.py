@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 
 import anthropic
 
@@ -51,7 +52,8 @@ READ_FILE_DEFINITION = {
     },
 }
 
-SKIP_DIRS = {".git", ".venv", "__pycache__"}  # thousands of files Claude doesn't need to see
+SKIP_DIRS = {".git", ".venv", "__pycache__", ".vscode", ".idea"}  # noise Claude doesn't need to see
+SKIP_FILES = {".DS_Store"}
 
 
 def list_files(input):
@@ -62,6 +64,8 @@ def list_files(input):
         for d in dirnames:
             files.append(os.path.relpath(os.path.join(dirpath, d), root) + "/")  # trailing / = directory
         for f in filenames:
+            if f in SKIP_FILES:
+                continue
             if is_blocked(os.path.join(dirpath, f)):
                 continue  # don't even reveal that it exists
             files.append(os.path.relpath(os.path.join(dirpath, f), root))
@@ -154,11 +158,53 @@ EDIT_FILE_DEFINITION = {
 }
 
 
-TOOLS = [READ_FILE_DEFINITION, LIST_FILES_DEFINITION, EDIT_FILE_DEFINITION]  # what Claude sees
-TOOL_FUNCTIONS = {                                                           # what we actually run
+MAX_OUTPUT_CHARS = 10_000  # a noisy command shouldn't flood the conversation
+input_fn = input  # the built-in input(); our tools use `input` as a parameter name, which hides it
+
+
+def run_command(input):
+    command = input["command"]
+
+    # Human in the loop: nothing runs without an explicit "y"
+    answer = input_fn(f"\033[91mRun command?\033[0m {command}  [y/N] ")
+    if answer.strip().lower() != "y":
+        return "The user declined to run this command."
+
+    try:
+        result = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return "Command timed out after 60 seconds."
+
+    output = f"exit code: {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    return output[:MAX_OUTPUT_CHARS]
+
+
+RUN_COMMAND_DEFINITION = {
+    "name": "run_command",
+    "description": (
+        "Run a shell command in the project directory and return its exit code, stdout and stderr. "
+        "Use this to run scripts and tests, for example `uv run fizzbuzz.py`. "
+        "The user must approve every command, and may decline."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "command": {
+                "type": "string",
+                "description": "The shell command to run",
+            },
+        },
+        "required": ["command"],
+    },
+}
+
+
+TOOLS = [READ_FILE_DEFINITION, LIST_FILES_DEFINITION, EDIT_FILE_DEFINITION, RUN_COMMAND_DEFINITION]  # what Claude sees
+TOOL_FUNCTIONS = {                                                                                   # what we actually run
     "read_file": read_file,
     "list_files": list_files,
     "edit_file": edit_file,
+    "run_command": run_command,
 }
 
 
@@ -173,6 +219,12 @@ def execute_tool(block):
 
 
 # ---------- Agent loop ----------
+
+# Instructions that apply to the whole conversation. Sent on every request, separate from the messages.
+SYSTEM_PROMPT = """You are a coding agent working inside the user's project directory.
+Use your tools to look at files before you change them.
+After you write or change code, run it to check that it works, and fix any errors you find.
+Keep your answers short and to the point."""
 
 
 def main():
@@ -193,6 +245,7 @@ def main():
         response = client.messages.create(
             model="claude-sonnet-5-5",
             max_tokens=16000,
+            system=SYSTEM_PROMPT,
             tools=TOOLS,
             messages=conversation,
         )
