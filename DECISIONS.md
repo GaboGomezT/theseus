@@ -55,3 +55,28 @@ Every engineering decision for the Research Agent Teams harness, newest at the b
 **Consequences:** We build and maintain the task model, state machine, persistence and streaming ourselves. Pydantic gets added as a dependency when the first schema needs it. The SDK's tool runner is out, so the hand-written tool loop stays. The choice of web search tool is deferred to M4 (research). Risk: more code to get right before the first demo, so M1 has to stay small.
 
 **Defense:** "The orchestrator, delegation, task tracking, auditor and retry/invalidation logic are our own Python. The `anthropic` SDK only makes LLM calls, Pydantic only validates data shapes, and a search tool (if used) only fetches web results. No library decides what runs next."
+
+## D-002: M1 demo task and failure scenarios
+- **Date:** 2026-12-06
+- **Milestone:** M1
+- **Requirements:** A5, A7, E
+- **Status:** Accepted
+
+**Question:** What small task does the M1 demo delegate, and how do we make sure attempt 1 is rejected (run 1) and that every attempt is rejected until the retry limit (run 2), reliably enough for a live demo?
+
+**Options considered:**
+- Task: T1, a small function checked by tests (deterministic pass/fail evidence); T2, a short document judged by an LLM (a subjective verdict that's harder to defend); T3, a file summary compared against the file
+- Failure, run 1: F1, natural failure (unreliable, and it pushes toward prompt tuning, which the challenge says it won't reward); F2a, a fault hook that drops one specific requirement from attempt 1's brief (the feedback causes the fix); F2b, a fault hook that corrupts the expert's output before the audit (100% failure, but attempt 2 passes only because we stop corrupting, so it proves nothing about the feedback); F3, a requirement hidden in a file (unreliable)
+- Failure, run 2: F2b on every attempt, or a task whose requirements contradict each other, so no feedback can fix it
+
+**Decision:**
+- Task: **T1**, a small function that the auditor checks by running tests.
+- Run 1: **F2a**, a fault hook that drops one requirement from attempt 1's brief. The requirement is chosen so no one could guess it (e.g. "`d` means an 8-hour workday"), so without it the expert misses it essentially every time.
+- Run 2: **an impossible task**, two contradictory requirements, so every attempt fails and the orchestrator stops at the retry limit.
+- F2b (output corruption) is not used in M1. It's a candidate for M2 (partial writes, tampering).
+
+**Rationale:** "We should write a small function as a task to test the loop, because the function is something the auditor can run, and it's very clear whether it'll pass or fail. A plus an impossible task: that way we cover realistic situations. We can observe the auditor giving enough feedback for a second successful attempt, and we can detect when the agent enters a state where there is no successful end, stop it, and get the user's input."
+
+**Consequences:** We need a fault hook in the orchestrator that changes attempt 1's brief (the attempt record must show that the hook fired, so the demo is honest about it). We need a test-running auditor and a task definition with acceptance criteria. Run 2's stop has to say why it stopped and what happens next: a human has to resolve the contradiction, and that request goes through the orchestrator (M6). Still open: the size of the retry limit and who sets it; whether the M1 function is a slice of the final demo task.
+
+**Defense:** "The injection is staged, the detection isn't: the auditor doesn't know about the fault and catches it from test evidence alone. In run 1, attempt 2 differs because of the auditor's feedback. In run 2, the retry limit ends a loop no feedback can fix, and the run stops with a reason and hands the decision to the user."
