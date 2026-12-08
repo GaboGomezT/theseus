@@ -87,7 +87,7 @@ def test_run1_dropped_criterion_is_caught_and_fixed_through_feedback_only(tmp_pa
     assert "test_" not in impl_brief_2                     # the tests stay hidden (D-011)
 
 
-def test_run2_contradiction_stops_after_three_attempts_with_reason_and_next_action(tmp_path):
+def test_undeclared_contradiction_stops_at_the_limit_with_reason_and_next_action(tmp_path):
     note = "C3 and C5 contradict: unknown status can't both return [] and raise"
     script = write_and_submit("test_orders.py", SUITE + C5_TEST) + write_and_submit("filter_orders.py", CORRECT, summary=note)
     for _ in range(2):  # retries: the code is still in the workspace (D-020); the expert re-submits it
@@ -103,6 +103,7 @@ def test_run2_contradiction_stops_after_three_attempts_with_reason_and_next_acti
     assert "C3 and C5 contradict" in t2.final_reason       # the implementer's own explanation
     assert [a.audit.failed_criteria for a in t2.attempts] == [["C5"]] * 3
     assert "C5" in t2.next_action
+    assert "Expert's note: C3 and C5 contradict" in t2.next_action  # D-025 (A)
 
 
 def test_a_stopped_dependency_means_the_next_task_never_starts(tmp_path):
@@ -140,3 +141,58 @@ def test_each_expert_works_in_its_own_folder_with_its_own_inputs(tmp_path):
     assert {p.name for p in (run_dir / "tests").iterdir()} == {"orders.json", "test_orders.py"}
     assert {p.name for p in (run_dir / "workspace").iterdir()} == {"orders.json", "filter_orders.py"}
     assert (run_dir / "audit" / "T1-attempt-1").is_dir() and (run_dir / "audit" / "T2-attempt-1").is_dir()
+
+
+# ---------- D-025: early stop on a confirmed conflict, and the corrupt-output fault ----------
+
+NOTE = "C3 and C5 contradict: unknown status can't both return [] and raise"
+
+
+def test_a_declared_conflict_confirmed_by_the_audit_stops_at_once(tmp_path):
+    script = write_and_submit("test_orders.py", SUITE + C5_TEST) + write_and_submit(
+        "filter_orders.py", CORRECT, summary=NOTE, conflicting_criteria=["C3", "C5"])
+    state, _ = run(tmp_path, "impossible", script)
+
+    t2 = state.tasks["T2"]
+    assert t2.status == "stopped"
+    assert len(t2.attempts) == 1
+    assert "expert reports conflicting criteria C3, C5, confirmed by the audit (failed: C5)" in t2.final_reason
+    assert "Resolve the conflict between C3, C5" in t2.next_action
+
+
+def test_a_conflict_claim_the_audit_does_not_confirm_is_ignored(tmp_path):
+    """Guard: the expert can't escape work by claiming a conflict; C2 failing isn't part of its claim."""
+    script = write_and_submit("test_orders.py", SUITE + C5_TEST) + write_and_submit(
+        "filter_orders.py", MISSES_C2, summary=NOTE, conflicting_criteria=["C3", "C5"])
+    script.append(reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": MISSES_C2, "new_str": CORRECT})))
+    script.append(reply(tool_use("submit", {"files": ["filter_orders.py"], "summary": NOTE,
+                                             "conflicting_criteria": ["C3", "C5"]})))
+    state, _ = run(tmp_path, "impossible", script)
+
+    t2 = state.tasks["T2"]
+    assert t2.attempts[0].audit.failed_criteria == ["C2", "C5"]   # not confirmed: retry
+    assert len(t2.attempts) == 2                                     # attempt 2: only C5 fails → confirmed
+    assert "confirmed by the audit" in t2.final_reason
+
+
+def test_unknown_criterion_ids_in_a_conflict_claim_are_ignored(tmp_path):
+    script = write_and_submit("test_orders.py", SUITE + C5_TEST) + write_and_submit(
+        "filter_orders.py", CORRECT, summary=NOTE, conflicting_criteria=["C9"])
+    script += [reply(tool_use("submit", {"files": ["filter_orders.py"], "summary": NOTE,
+                                          "conflicting_criteria": ["C9"]}))] * 2
+    state, _ = run(tmp_path, "impossible", script)
+    assert len(state.tasks["T2"].attempts) == 3
+
+
+def test_corrupt_output_breaks_every_audit_copy_but_never_the_workspace(tmp_path):
+    script = write_and_submit("test_orders.py", SUITE) + write_and_submit("filter_orders.py", CORRECT, summary="")
+    script += [reply(tool_use("submit", {"files": ["filter_orders.py"], "summary": ""}))] * 2
+    state, _ = run(tmp_path, "corrupted", script)
+
+    t2 = state.tasks["T2"]
+    assert t2.status == "stopped"
+    assert len(t2.attempts) == 3
+    assert all(a.audit.verdict == "reject" for a in t2.attempts)
+    assert all([f.fault for f in a.faults] == ["corrupt-output"] for a in t2.attempts)
+    assert (tmp_path / "r1" / "workspace" / "filter_orders.py").read_text() == CORRECT
+    assert "return []" in (tmp_path / "r1" / "audit" / "T2-attempt-3" / "filter_orders.py").read_text()

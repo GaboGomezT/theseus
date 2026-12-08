@@ -50,6 +50,10 @@ class Scenario:
             criteria=v["criteria"], faults=v["faults"],
         )
 
+    def corrupts_output(self) -> bool:
+        """A corrupt-output fault breaks every implementer submission in its audit copy (D-025)."""
+        return "corrupt-output" in self.faults
+
     def dropped_criteria(self) -> set[str]:
         """Criteria removed from implementer briefs by a drop-criterion fault (D-002, D-023)."""
         return {f.split(":", 1)[1] for f in self.faults if f.startswith("drop-criterion:")}
@@ -125,6 +129,7 @@ class Orchestrator:
         feedback: str | None = None
         history: list[str] = []          # per-attempt outcome, for the stop reason
         last_summary = ""
+        known = {c.id for c in s.criteria}
 
         for n in range(1, self.max_attempts + 1):
             brief = t.expert.build_brief(s.goal, brief_criteria, feedback)
@@ -135,8 +140,10 @@ class Orchestrator:
 
             ctx = AttemptContext(self.log, self.run_id, t.task_id, n)
             result = run_attempt(self.client, ctx, t.expert.config, toolbox, brief, self.limits)
-            files = (result.submission or {}).get("files", [])
-            last_summary = (result.submission or {}).get("summary", last_summary)
+            submission = result.submission or {}
+            files = submission.get("files", [])
+            last_summary = submission.get("summary", last_summary)
+            declared = sorted(set(submission.get("conflicting_criteria", [])) & known)
             self.emit(ev.AttemptEnded, task_id=t.task_id, attempt=n, ended_by=result.ended_by,
                       turns_used=result.turns_used, elapsed_s=result.elapsed_s,
                       output_ref=", ".join(files) or None, error=result.error)
@@ -154,6 +161,18 @@ class Orchestrator:
             feedback = audit.feedback
             history.append(f"attempt {n}: rejected on {', '.join(audit.failed_criteria) or 'structure'}")
 
+            # D-025 (B): stop early when the expert reports a conflict and the audit confirms it,
+            # i.e. every failing criterion is one the expert declared. A bare claim isn't enough.
+            failed = set(audit.failed_criteria)
+            if declared and failed and failed <= set(declared):
+                self.emit(ev.TaskStopped, task_id=t.task_id,
+                          reason=(f"expert reports conflicting criteria {', '.join(declared)}, confirmed by the audit "
+                                  f"(failed: {', '.join(sorted(failed))}) on attempt {n}/{self.max_attempts}. "
+                                  f"Expert's note: {last_summary}"),
+                          next_action=(f"Resolve the conflict between {', '.join(declared)}: decide which one applies, "
+                                       f"change the criteria, then re-run."))
+                return False
+
         self.stop(t, history, last_summary)
         return False
 
@@ -169,11 +188,21 @@ class Orchestrator:
                 self.accepted_suite = (audit_dir, [Path(f).name for f in files])
         else:
             suite_dir, suite_files = self.accepted_suite
+            tamper = None
+            if s.corrupts_output():
+                tamper = self.corrupt_output
+                self.emit(ev.FaultInjected, task_id=t.task_id, attempt=n, fault="corrupt-output",
+                          detail=f"{s.module} replaced in the audit copy by a version that returns []")
             audit = audit_implementation(source, files, suite_dir, suite_files, audit_dir,
-                                         s.input_files, s.module, s.criteria)
+                                         s.input_files, s.module, s.criteria, tamper=tamper)
         self.emit(ev.AuditCompleted, task_id=t.task_id, attempt=n, verdict=audit.verdict,
                   evidence=audit.evidence, failed_criteria=audit.failed_criteria, feedback=audit.feedback)
         return audit
+
+    def corrupt_output(self, audit_dir: Path) -> None:
+        """D-025 fault: the audited module always returns [], whatever the expert wrote."""
+        f = self.scenario.function
+        (audit_dir / self.scenario.module).write_text(f"def {f}(*args, **kwargs):\n    return []\n")
 
     def stop(self, t: Task, history: list[str], summary: str) -> None:
         """D-023: say why the task stopped and what the user should do next."""
@@ -187,4 +216,6 @@ class Orchestrator:
                            f"{self.max_attempts} attempts. Change the criteria or the task, then re-run.")
         else:
             next_action = "Inspect the attempts in the record (no audit verdict was reached), fix the cause, then re-run."
+        if summary:  # D-025 (A): the expert's own explanation travels with the next action
+            next_action += f" Expert's note: {summary}"
         self.emit(ev.TaskStopped, task_id=t.task_id, reason=reason, next_action=next_action)

@@ -97,8 +97,9 @@ Rules:
 - You may write your own scratch scripts and run them with run_python to check your work.
 - Always work through your tools. When you're done, finish by calling submit with the files you
   produced and a short summary.
-- If the criteria cannot all be met, don't keep trying: submit your best implementation and explain
-  in the summary which criteria conflict and why."""
+- If some criteria cannot all be met together, don't keep trying: submit your best implementation,
+  list the IDs of the conflicting criteria in conflicting_criteria, and explain why in the summary.
+  Otherwise leave conflicting_criteria empty."""
 
 
 def build_implementer_brief(goal: str, criteria: list[Criterion], feedback: str | None = None) -> str:
@@ -115,7 +116,14 @@ IMPLEMENTER = Expert(
         system_prompt=IMPLEMENTER_PROMPT,
         submit_definition=_submit_files(
             "Hand in your implementation. Ends your attempt.",
-            {"summary": {"type": "string", "description": "What you did, and any criteria you could not meet and why."}},
+            {
+                "summary": {"type": "string", "description": "What you did, and any criteria you could not meet and why."},
+                "conflicting_criteria": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "IDs of criteria that cannot all be met together, e.g. [\"C3\", \"C5\"]. Empty if none.",
+                },
+            },
         ),
     ),
     build_brief=build_implementer_brief,

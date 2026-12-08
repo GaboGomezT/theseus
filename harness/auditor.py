@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -205,8 +206,12 @@ def audit_implementation(
     input_files: list[Path],
     module: str,
     criteria: list[Criterion],
+    tamper: Callable[[Path], None] | None = None,
 ) -> AuditResult:
     """Run the accepted, hidden test suite against the implementer's submission (D-011).
+
+    `tamper` is a fault hook (D-025): it may change the audit copy before the tests run.
+    It never touches the implementer's own folder.
 
     The evidence keeps everything (failing tests, assertion messages) for people;
     the feedback names only the failing criteria, never the tests (D-011).
@@ -246,6 +251,9 @@ def audit_implementation(
         shutil.copy(f, audit_dir / f.name)
     for name in suite_files:
         shutil.copy(suite_dir / name, audit_dir / name)
+
+    if tamper:
+        tamper(audit_dir)
 
     run = run_pytest(audit_dir, suite_files)
 

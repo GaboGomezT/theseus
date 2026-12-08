@@ -39,3 +39,7 @@ def test_retry_variant_drops_a_criterion_that_exists():
 def test_every_variant_states_its_expected_outcome():
     for variant in filter_orders.VARIANTS.values():
         assert variant["expected"]["run_status"] in {"completed", "stopped"}
+
+
+def test_corrupted_variant_uses_the_corrupt_output_fault():
+    assert filter_orders.VARIANTS["corrupted"]["faults"] == ["corrupt-output"]

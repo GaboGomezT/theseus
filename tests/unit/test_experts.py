@@ -66,3 +66,9 @@ def test_feedback_is_included_only_on_a_retry(expert):
 
 def test_test_writer_prompt_requires_each_test_to_depend_only_on_its_criterion():
     assert "depend only on its own criterion" in TEST_WRITER.config.system_prompt  # D-024
+
+
+def test_implementer_can_declare_conflicting_criteria():
+    schema = IMPLEMENTER.config.submit_definition["input_schema"]
+    assert schema["properties"]["conflicting_criteria"]["type"] == "array"  # D-025
+    assert "conflicting_criteria" in IMPLEMENTER.config.system_prompt

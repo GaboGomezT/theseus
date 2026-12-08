@@ -26,7 +26,21 @@ def test_run1_accepted_at_once_is_flagged_the_fault_did_not_show(tmp_path):
     assert problems == ["implementer attempt 1 failed on [], expected ['C2']"]
 
 
-def test_run2_as_designed_matches_its_expectation(tmp_path):
+def test_impossible_as_designed_matches_its_expectation(tmp_path):
+    script = write_and_submit("test_orders.py", SUITE + C5_TEST) + write_and_submit(
+        "filter_orders.py", CORRECT, summary="C3 and C5 contradict", conflicting_criteria=["C3", "C5"])
+    assert check(fake_run(tmp_path, "impossible", script), EXPECTED["impossible"]) == []
+
+
+def test_impossible_without_a_declared_conflict_is_flagged(tmp_path):
     script = write_and_submit("test_orders.py", SUITE + C5_TEST) + write_and_submit("filter_orders.py", CORRECT, summary="")
     script += [reply(tool_use("submit", {"files": ["filter_orders.py"], "summary": ""}))] * 2
-    assert check(fake_run(tmp_path, "impossible", script), EXPECTED["impossible"]) == []
+    problems = check(fake_run(tmp_path, "impossible", script), EXPECTED["impossible"])
+    assert "implementer used 3 attempts, expected 1" in problems
+    assert "implementer's next action doesn't mention C3" in problems
+
+
+def test_corrupted_as_designed_matches_its_expectation(tmp_path):
+    script = write_and_submit("test_orders.py", SUITE) + write_and_submit("filter_orders.py", CORRECT, summary="")
+    script += [reply(tool_use("submit", {"files": ["filter_orders.py"], "summary": ""}))] * 2
+    assert check(fake_run(tmp_path, "corrupted", script), EXPECTED["corrupted"]) == []

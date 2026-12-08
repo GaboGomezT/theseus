@@ -101,7 +101,8 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 uv sync                                                    # install deps (Python >= 3.14)
 uv run pytest                                              # unit tests (tests/unit/, fake model, no API key needed)
 uv run --env-file .env main.py run filter_orders retry     # run a scenario variant against the real model
-uv run --env-file .env main.py run filter_orders impossible
+uv run --env-file .env main.py run filter_orders impossible   # conflict reported by the expert → early stop
+uv run --env-file .env main.py run filter_orders corrupted    # every submission broken → retry limit
 uv run main.py show runs/<run_id> [--steps]                # readable record of a finished run
 uv run --env-file .env pytest tests/scenarios -v           # scenario (behaviour) tests: real model, costs API calls
 ```

@@ -7,11 +7,13 @@ experts produce them at runtime.
 Each variant has an EXPECTED outcome. It checks the harness's decisions (which criterion
 was rejected, how the task ended), never the model's wording.
 
-Two variants:
-- "retry"      (run 1): C2 is dropped from the implementer's first brief, so attempt 1
-                        misses it, the auditor catches it, and attempt 2 fixes it (D-002).
-- "impossible" (run 2): C5 contradicts C3, so no implementation can pass and the task
-                        stops at the attempt limit (D-002, D-010).
+Three variants:
+- "retry":      C2 is dropped from every implementer brief, so attempt 1 misses it, the
+                auditor catches it, and the feedback alone gets it fixed (D-002, D-023).
+- "impossible": C5 contradicts C3. The implementer reports the conflict, the audit confirms
+                it, and the task stops early with both criteria named (D-010, D-025).
+- "corrupted":  every submission is broken in its audit copy, so no attempt can pass and the
+                task stops at the attempt limit (D-025).
 """
 
 from pathlib import Path
@@ -65,8 +67,20 @@ VARIANTS = {
             "run_status": "stopped",
             "implementer": {
                 "status": "stopped",
-                "attempts": 3,              # every attempt used (D-004)
-                "next_action_set": True,    # the stop says what has to happen next (D-002)
+                "attempts": 1,                          # stops early on a confirmed conflict (D-025)
+                "next_action_mentions": ["C3", "C5"],   # the stop names both sides of the conflict
+            },
+        },
+    },
+    "corrupted": {
+        "criteria": CRITERIA,
+        "faults": ["corrupt-output"],  # every implementer submission is broken in its audit copy (D-025)
+        "expected": {
+            "run_status": "stopped",
+            "implementer": {
+                "status": "stopped",
+                "attempts": 3,              # nothing the expert does can fix it: the limit ends it (D-004)
+                "next_action_set": True,
             },
         },
     },

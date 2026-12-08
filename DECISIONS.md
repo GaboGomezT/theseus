@@ -60,7 +60,7 @@ Every engineering decision for the Research Agent Teams harness, newest at the b
 - **Date:** 2026-12-06
 - **Milestone:** M1
 - **Requirements:** A5, A7, E
-- **Status:** Accepted
+- **Status:** Partially superseded by D-025 (run 2 stops early on a confirmed conflict; the retry limit is shown with corrupt-output)
 
 **Question:** What small task does the M1 demo delegate, and how do we make sure attempt 1 is rejected (run 1) and that every attempt is rejected until the retry limit (run 2), reliably enough for a live demo?
 
@@ -562,3 +562,28 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** Until the LLM auditor exists, the rule is a request to the model, not a verified guarantee, so coupled tests can still slip through and mislead the feedback. The scenario expectation stays strict (`["C2"]`), so it will flag it if it happens again.
 
 **Defense:** "Feedback is only as precise as the tests behind it. We found a coupled test in a real run, fixed the cause at the source, and the verification of that rule is planned for the LLM auditor."
+
+## D-025: Stop early on a confirmed conflict; show the retry limit with a corrupt-output fault
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A5, A7, E
+- **Status:** Accepted
+
+**Question:** In the first real run 2, the implementer said on attempt 1 that C3 and C5 contradict, but the orchestrator only looks at audit verdicts, so it spent two more attempts on resubmissions that couldn't change anything. And the stop's `next_action` named only C5, the criterion that failed. What should change, and how is the retry limit still demonstrated?
+
+**Options considered:**
+- (A) Add the expert's note to `next_action` (about 5 lines)
+- (B) A structured `conflicting_criteria` field in the implementer's `submit`, and an early stop when the audit confirms it (about 30–40 lines)
+- To keep a retry-limit demo once (B) stops the impossible variant early: (i) a tiny time budget, so every attempt times out (no audit); (ii) a corrupt-output fault on every attempt (rejected by real audits, but staged); (iii) a subtler impossible task (unreliable: the model usually notices)
+
+**Decision:** (A) + (B) + (ii).
+- (A): a stop's `next_action` ends with the expert's last note.
+- (B): the implementer's strict `submit` has `conflicting_criteria`. After a rejection, the task stops at once **only if every failing criterion is one the expert declared**, so a bare claim can't skip work, and unknown IDs are ignored. The stop names the declared criteria and asks the user to decide which applies.
+- (ii): a `corrupt-output` fault replaces the module in each **audit copy** with one that returns `[]` (logged as `fault_injected` on each attempt). The expert's own folder is never touched.
+- Scenario variants: `retry` (unchanged), `impossible` (expected: stopped after 1 attempt, `next_action` names C3 and C5), and a new `corrupted` (expected: stopped after 3 rejected attempts).
+
+**Rationale:** "I would say both [A and B]… but I think we still need an impossible task." For the limit demo, the owner chose (ii).
+
+**Consequences:** An expert's report that it's blocked is now acted on, but only with the audit's agreement. This is the first concrete form of the D-017 note on experts asking for user input. The retry limit is demonstrated by a staged fault, which must be presented as such. F2b (rejected for run 1 in D-002) is now used where it fits.
+
+**Defense:** "The harness listens to an expert that says it's blocked, but only believes it when the audit's evidence agrees. A conflict stops the task in one attempt and names both criteria. The retry limit is what ends a loop nobody can fix, which we show by breaking every submission on purpose."

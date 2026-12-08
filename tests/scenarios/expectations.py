@@ -33,4 +33,8 @@ def check(state: RunState, expected: dict) -> list[str]:
     if want.get("next_action_set") and not impl.next_action:
         problems.append("implementer stopped without a next action")
 
+    for term in want.get("next_action_mentions", []):
+        if term not in (impl.next_action or ""):
+            problems.append(f"implementer's next action doesn't mention {term}")
+
     return problems
