@@ -271,3 +271,90 @@ Every engineering decision for the Research Agent Teams harness, newest at the b
 **Consequences:** The implementer can't overfit to tests it can't see. The retry brief tells it *what* requirement it missed, not *how* that requirement is checked. The full evidence (failing tests, assertion messages) stays in the event log for people to inspect; only the feedback sent to the implementer is filtered. Criteria must be written clearly enough to act on alone.
 
 **Defense:** "The implementer never sees the tests that judge it, like a holdout set. On a retry it learns which requirement it missed, not the test's answers."
+
+## D-012: Orchestration decisions are deterministic code
+- **Date:** 2026-12-08
+- **Milestone:** M1 (M6 adds the conversational layer)
+- **Requirements:** A2, A7
+- **Status:** Accepted
+
+**Question:** In M1, is the orchestrator plain code or an LLM that decides whether to accept, retry or stop?
+
+**Options considered:**
+- (a) Deterministic code decides, and an LLM-facing streaming agent wraps it in M6 (pros: predictable, testable, easy to defend / cons: less "agentic")
+- (b) An LLM decides from the start, guarded by the code limits (pros: more agentic / cons: its decisions are harder to defend and reproduce)
+
+**Decision:** (a). Delegation, ordering, and accept/retry/stop are plain Python. M6 wraps them in the streaming orchestrator agent that talks to the user, but the decisions stay in code.
+
+**Rationale:** The owner chose (a).
+
+**Consequences:** Every decision the orchestrator makes follows a written rule, and each rule can be cited in the event log. The M6 agent is an interface over this code, not a replacement for it.
+
+**Defense:** "The model does the work; the harness decides what happens next, and those decisions follow rules we wrote and can point to."
+
+## D-013: The M1 auditor is code; LLM checks come later
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A5
+- **Status:** Accepted
+
+**Question:** Is the M1 auditor code or an LLM?
+
+**Decision:** Code in M1: structural rules, the empty-stub check, and running the hidden suite (D-009, D-011). The auditor's LLM part (reviewing tests against criteria, then M5's cross-phase review) is deferred, and will be added later in the implementation.
+
+**Rationale:** "Agree, it is deferred but we will add it in the implementation."
+
+**Consequences:** The auditor module must leave room for LLM-based checks beside the deterministic ones, with both kinds producing the same verdict/evidence/feedback shape.
+
+**Defense:** "Checks that can be deterministic are; the LLM is reserved for the judgments only it can make."
+
+## D-014: Experts are confined to a per-run workspace; no interactive approvals
+- **Date:** 2026-12-08
+- **Milestone:** M1 (first step toward M6/M7)
+- **Requirements:** A6, A10, E
+- **Status:** Accepted
+
+**Question:** What can the experts' tools touch, and what happens to `run_command`'s `input()` approval when an expert runs on its own?
+
+**Options considered:**
+- Paths: (a) confine to `runs/<run_id>/workspace/`, or (b) the whole project minus blocked paths
+- Commands: (i) no shell, (ii) the implementer may run only its own Python files in the workspace, without approval, or (iii) keep `input()` until M6
+
+**Decision:** (a) + (ii). Every tool path is resolved through `realpath` and must stay inside the run's workspace. The hidden tests and `.env*` are blocked in code. The implementer can run Python files inside its workspace without asking. No tool calls `input()`.
+
+**Rationale:** The owner agreed with (a) + (ii).
+
+**Consequences:** `main.py`'s tools become parameterized by workspace and blocked paths. The test writer gets no command tool (the harness runs the empty-stub check itself). The interactive y/N approval disappears; approvals return in M6 through the orchestrator stream. This is not real isolation (no VM or container); that's M7.
+
+**Defense:** "Experts can only touch their run's workspace, enforced in code with resolved paths, and nothing blocks waiting on a human mid-attempt."
+
+## D-015: M1 code layout
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A8
+- **Status:** Accepted
+
+**Question:** How is the code organized, and where do demo inputs live?
+
+**Decision:**
+```
+harness/
+  events.py        # Pydantic event models, append-only EventLog, replay → run state   (D-005)
+  tools.py         # main.py's tools, bound to a workspace + blocked paths            (D-014)
+  agent_loop.py    # one expert attempt: model ↔ tools, 30 turns / 5 min, step events (D-004)
+  experts.py       # expert definitions: role, system prompt, allowed tools          (D-007)
+  auditor.py       # structural + empty-stub checks, runs the hidden suite            (D-009, D-011, D-013)
+  orchestrator.py  # tasks, ordering, attempt loop, accept/retry/stop, faults         (D-002, D-012)
+demo_scenarios/
+  filter_orders/
+    scenario.py    # criteria C1–C4, the run 1 fault, the run 2 contradiction          (D-008)
+    orders.json    # mock DB
+runs/<run_id>/     # gitignored: events.jsonl, workspace/, tests/
+main.py            # CLI: start a run, print a run's record
+```
+
+**Rationale:** The owner questioned a `tasks/` directory: "Isn't that in runtime?" In the real system, tasks are created at runtime (from M3, by the Planning and PRD experts). Hand-written criteria and the mock DB are demo inputs, not harness code, so they live in `demo_scenarios/`, a name chosen by the owner to make that explicit.
+
+**Consequences:** `harness/` contains no scenario-specific code. Each demo scenario bundles its inputs and fault settings, and M5's scenario becomes a sibling folder. From M3, a scenario becomes "a prompt plus input files plus faults".
+
+**Defense:** "The harness doesn't know about any particular task; tasks arrive at runtime, and the demo scenarios are just scripted inputs."
