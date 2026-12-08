@@ -332,7 +332,7 @@ Every engineering decision for the Research Agent Teams harness, newest at the b
 - **Date:** 2026-12-08
 - **Milestone:** M1
 - **Requirements:** A8
-- **Status:** Accepted
+- **Status:** Partially superseded by D-018 (`demo_scenarios/` moved to `tests/scenarios/`)
 
 **Question:** How is the code organized, and where do demo inputs live?
 
@@ -400,3 +400,27 @@ main.py            # CLI: start a run, print a run's record
 **Future note (owner):** Some experts (e.g. a researcher or PRD writer) will need a back-and-forth with the user. That needs another attempt state besides `submit`: the expert **asks for input**, the question goes up to the orchestrator, the orchestrator (the only direct contact with the user) asks the user, and the answer goes back down to the expert that asked. Not needed for the implementer, which works from a concrete plan. Belongs with M3/M6.
 
 **Defense:** "Done is an explicit act with a structured hand-in, and for task experts the model can't drift into plain-text replies, so every attempt ends in a recorded state."
+
+## D-018: Scenarios are behaviour tests; unit tests for every significant change
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A7, A8, A9
+- **Status:** Accepted
+
+**Question:** The demo scenario looks like a test. Should it be one, and how are the harness's own parts tested?
+
+**Options considered:**
+- Keep `demo_scenarios/` as demo input only
+- Treat scenarios as behaviour tests of the harness (input + action + expected outcome), and add unit tests with a fake model for the harness's parts
+
+**Decision:**
+- `demo_scenarios/` moves to `tests/scenarios/`. Each variant gets an `expected` outcome that checks the harness's **decisions** (which criterion was rejected, how tasks and the run ended), never the model's wording. The same scenario drives the live demo.
+- Two kinds of tests: **unit tests** (`tests/unit/`, fake model, fast, free, run by default with `uv run pytest`) and **scenario tests** (`tests/scenarios/`, real model, slow, run on purpose).
+- pytest is a dev dependency.
+- **From now on, every significant code change adds, edits or removes unit tests.** The throwaway checks from chunks 1–7 are now unit tests.
+
+**Rationale:** "It looks a lot like some sort of test. Maybe we can rename it and start considering that we're testing the agent behavior." On unit tests: "Now, and from now on for every significant code change add/edit/remove unit tests."
+
+**Consequences:** Scenario checks have to tolerate model variation (e.g. "accepted within the limit", not "accepted on attempt 2"). Running scenario tests costs API calls. The runner that executes a scenario and compares it with `expected` arrives with the orchestrator (chunk 11/12).
+
+**Defense:** "The demo you're watching is also our test suite: the scenario states what the harness must decide, and the harness's parts are unit-tested with a fake model, so they're checked on every change for free."

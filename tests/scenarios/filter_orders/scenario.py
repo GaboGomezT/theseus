@@ -1,7 +1,11 @@
-"""Demo scenario for M1: filter_orders over a JSON mock DB (D-008).
+"""Scenario for M1: filter_orders over a JSON mock DB (D-008, D-018).
 
-Demo input, not harness code (D-015). In M1 we play the planner and write the
-criteria by hand; from M3 the Planning/PRD experts produce them at runtime.
+A behaviour test of the harness, and the input for the live demo. Not harness code:
+in M1 we play the planner and write the criteria by hand; from M3 the Planning/PRD
+experts produce them at runtime.
+
+Each variant has an EXPECTED outcome. It checks the harness's decisions (which criterion
+was rejected, how the task ended), never the model's wording.
 
 Two variants:
 - "retry"      (run 1): C2 is dropped from the implementer's first brief, so attempt 1
@@ -45,9 +49,25 @@ VARIANTS = {
     "retry": {
         "criteria": CRITERIA,
         "faults": ["drop-criterion:C2"],  # applied to the implementer's first brief only
+        "expected": {
+            "run_status": "completed",
+            "implementer": {
+                "status": "accepted",
+                "first_attempt_failed_criteria": ["C2"],  # the dropped criterion, caught by the audit
+                # accepted on attempt 2 or 3: the model may need more than one retry
+            },
+        },
     },
     "impossible": {
         "criteria": CRITERIA + [CONTRADICTION],
         "faults": [],
+        "expected": {
+            "run_status": "stopped",
+            "implementer": {
+                "status": "stopped",
+                "attempts": 3,              # every attempt used (D-004)
+                "next_action_set": True,    # the stop says what has to happen next (D-002)
+            },
+        },
     },
 }

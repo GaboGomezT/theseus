@@ -1,0 +1,41 @@
+"""Sanity checks on scenario data: the data must make each criterion detectable."""
+
+import json
+
+from tests.scenarios.filter_orders import scenario as filter_orders
+
+ORDERS = json.loads(filter_orders.INPUT_FILES[0].read_text())
+
+
+def ids(orders):
+    return [o["id"] for o in orders]
+
+
+def test_c2_is_detectable_forgetting_the_legacy_code_gives_a_different_answer():
+    with_c2 = [o for o in ORDERS if o["status"] in {"paid", "P"}]
+    without_c2 = [o for o in ORDERS if o["status"] == "paid"]
+    assert len(with_c2) > len(without_c2)
+
+
+def test_c4_is_detectable_the_file_is_not_already_in_id_order():
+    assert ids(ORDERS) != sorted(ids(ORDERS))
+
+
+def test_ids_are_unique():
+    assert len(set(ids(ORDERS))) == len(ORDERS)
+
+
+def test_impossible_variant_contains_both_contradicting_criteria():
+    criteria = {c.id for c in filter_orders.VARIANTS["impossible"]["criteria"]}
+    assert {"C3", "C5"} <= criteria
+
+
+def test_retry_variant_drops_a_criterion_that_exists():
+    criteria = {c.id for c in filter_orders.VARIANTS["retry"]["criteria"]}
+    dropped = filter_orders.VARIANTS["retry"]["faults"][0].split(":")[1]
+    assert dropped in criteria
+
+
+def test_every_variant_states_its_expected_outcome():
+    for variant in filter_orders.VARIANTS.values():
+        assert variant["expected"]["run_status"] in {"completed", "stopped"}

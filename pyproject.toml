@@ -6,3 +6,12 @@ dependencies = [
     "anthropic>=2.17.0",
     "pydantic>=2.14.4",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]  # scenario tests call the real model; they run on purpose, not by default
+pythonpath = ["."]

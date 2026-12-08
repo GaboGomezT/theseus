@@ -8,6 +8,8 @@ An interview challenge for Arkham: build a multi-agent "Research Agent Teams" ha
 
 **How we work:** the repo owner makes every engineering decision. Present the options and trade-offs, wait for a decision, then implement it in **small reviewable chunks**, stopping after each one. Don't make design choices that weren't discussed, and don't skip ahead to later milestones. Commit directly on `main`, and only when asked.
 
+**Tests:** every significant code change adds, edits or removes unit tests in `tests/unit/` (fake model, no API calls), and `uv run pytest` must pass before a chunk is presented (D-018).
+
 **Keep two records up to date:**
 - **Progress checklist** (below): tick an item only after it has been shown working, or, for decisions, after the decision is made and logged.
 - **Decision log** (`DECISIONS.md`): add an entry every time the owner makes an engineering decision, in their words, using the template in that file. Code should be traceable to a decision ID.
@@ -99,9 +101,11 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 uv sync                               # install deps (Python >= 3.14, anthropic SDK)
 uv run main.py                        # start the interactive agent (needs ANTHROPIC_API_KEY)
 uv run --env-file .env main.py        # outside VS Code: load the key from .env
+uv run pytest                         # unit tests (tests/unit/, fake model, no API key needed)
+uv run python -m harness.report runs/<run_id>   # readable record of a run
 ```
 
-VS Code injects `.env` into its terminals automatically (`python.terminal.useEnvFile` in `.vscode/settings.json`); the code itself doesn't load `.env`. There are no tests or linters set up yet.
+VS Code injects `.env` into its terminals automatically (`python.terminal.useEnvFile` in `.vscode/settings.json`); the code itself doesn't load `.env`. No linters are set up yet.
 
 ## Current architecture (`main.py`)
 
