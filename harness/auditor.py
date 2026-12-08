@@ -1,7 +1,7 @@
 """The auditor: deterministic checks that judge an expert's submission (D-013).
 
-Part 1 (this chunk): auditing the test writer's suite with rules TS1–TS4 (D-009, D-022).
-Part 2 (next chunk): running the accepted suite against the implementation.
+Part 1: auditing the test writer's suite with rules TS1–TS4 (D-009, D-022).
+Part 2: running the accepted suite against the implementation, rules IM1–IM3 (D-011).
 
 Every audit runs in a fresh copy (runs/<id>/audit/<task>-attempt-<n>/), so it can't change
 the expert's folder and stays on disk exactly as judged. Test code is real Python, so pytest
@@ -187,3 +187,88 @@ def audit_test_suite(
     if any(not e.startswith("OK ") for e in evidence):
         return _reject(evidence, failed, tests)
     return AuditResult(verdict="accept", evidence=[f"OK TS1: {len(files)} file(s) loaded"] + evidence, tests=tests)
+
+
+# ---------- Part 2: the implementation ----------
+
+
+def audit_implementation(
+    source: Path,
+    submitted: list[str],
+    suite_dir: Path,
+    suite_files: list[str],
+    audit_dir: Path,
+    input_files: list[Path],
+    module: str,
+    criteria: list[Criterion],
+) -> AuditResult:
+    """Run the accepted, hidden test suite against the implementer's submission (D-011).
+
+    The evidence keeps everything (failing tests, assertion messages) for people;
+    the feedback names only the failing criteria, never the tests (D-011).
+    """
+    text_of = {c.id: c.text for c in criteria}
+    all_ids = [c.id for c in criteria]
+
+    def reject(evidence: list[str], failed: list[str], detail: str = "") -> AuditResult:
+        lines = [f"- {i}: {text_of[i]}" for i in failed]
+        feedback = "Your implementation does not meet these criteria:\n" + "\n".join(lines)
+        if detail:
+            feedback = f"{detail}\n\n{feedback}"
+        return AuditResult(verdict="reject", evidence=evidence, failed_criteria=failed, feedback=feedback)
+
+    # ---- IM1: the submitted files exist inside the workspace, and the interface's module is among them
+    source = source.resolve()
+    problems = []
+    for name in submitted:
+        path = (source / name).resolve()
+        if not path.is_relative_to(source):
+            problems.append(f"IM1: {name} is outside your workspace")
+        elif not path.is_file():
+            problems.append(f"IM1: {name} does not exist")
+    if module not in [Path(n).name for n in submitted]:
+        problems.append(f"IM1: {module} was not submitted")
+    if problems:
+        return reject(problems, all_ids, detail="\n".join(problems))
+
+    # ---- Fresh copy: the implementation + the accepted suite + pristine input files
+    # Input files are copied from the scenario, not from the workspace: edits to the data don't count.
+    if audit_dir.exists():
+        shutil.rmtree(audit_dir)
+    audit_dir.mkdir(parents=True)
+    for name in submitted:
+        shutil.copy(source / name, audit_dir / Path(name).name)
+    for f in input_files:
+        shutil.copy(f, audit_dir / f.name)
+    for name in suite_files:
+        shutil.copy(suite_dir / name, audit_dir / name)
+
+    run = run_pytest(audit_dir, suite_files)
+
+    # ---- IM2: the tests could run against the implementation (e.g. the module imports)
+    if run.exit_code not in (0, 1) or not run.outcomes:
+        # Show only the error itself (pytest's last "E " line): the full output could reveal the hidden tests.
+        errors = [line[1:].strip() for line in run.output.splitlines() if line.startswith("E ")]
+        last = errors[-1] if errors else "the test run failed before any test could run"
+        return reject(
+            [f"IM2: the tests could not run against the implementation:\n{_tail(run.output)}"],
+            all_ids,
+            detail=f"Your module could not be loaded or run: {last}",
+        )
+
+    # ---- IM3: every test passes; failures are mapped back to criteria (D-019 names)
+    evidence, failed = [], []
+    for o in run.outcomes:
+        if o.outcome != "passed":
+            evidence.append(f"IM3: {o.name} {o.outcome.upper()}: {o.message}")
+            match = TEST_NAME.match(o.name)
+            if match and match.group(1) in text_of and match.group(1) not in failed:
+                failed.append(match.group(1))
+    passed = sum(o.outcome == "passed" for o in run.outcomes)
+    if failed or evidence:
+        evidence.append(f"IM3: {passed}/{len(run.outcomes)} tests passed")
+        return reject(evidence, sorted(failed) or all_ids)
+    return AuditResult(
+        verdict="accept",
+        evidence=[f"OK IM1: {', '.join(submitted)} submitted", f"OK IM3: all {passed} tests passed"],
+    )
