@@ -5,7 +5,7 @@ runs/<run_id>/events.jsonl. Events are never edited or deleted; the current stat
 of a run is always rebuilt by replaying them.
 
 This module defines what an event is and how the log is written and read.
-Rebuilding state from the events (replay) comes in the next chunk.
+It also rebuilds the current state of a run from its events (replay).
 """
 
 import os
@@ -235,3 +235,117 @@ class EventLog:
         if not self.path.exists():
             return []
         return [parse_event(line) for line in self.path.read_text().splitlines() if line.strip()]
+
+
+# ---------- Replay: events → current state ----------
+# State is never stored; it is always rebuilt by folding the events in order (D-005).
+# If the log can't be folded (e.g. an attempt for a task that was never created), that's a
+# harness bug, so replay fails loudly instead of guessing.
+
+
+class ReplayError(Exception):
+    pass
+
+
+class AttemptState(BaseModel):
+    n: int
+    expert: str
+    brief: str
+    faults: list[FaultInjected] = []
+    steps: list[ModelTurn | ToolCall] = []
+    tests: TestsWritten | None = None       # test-writer attempts only
+    ended_by: str | None = None             # None while the attempt is still running
+    turns_used: int = 0
+    elapsed_s: float = 0.0
+    output_ref: str | None = None
+    error: str | None = None
+    audit: AuditCompleted | None = None
+
+
+class TaskState(BaseModel):
+    task_id: str
+    expert: str
+    goal: str
+    criteria: list[Criterion]
+    depends_on: list[str]
+    status: Literal["pending", "running", "accepted", "stopped"] = "pending"
+    attempts: list[AttemptState] = []
+    final_reason: str | None = None
+    next_action: str | None = None          # set when stopped
+
+
+class RunState(BaseModel):
+    run_id: str
+    scenario: str
+    max_attempts: int
+    max_turns: int
+    timeout_s: float
+    faults: list[str]
+    status: Literal["running", "completed", "stopped"] = "running"
+    reason: str | None = None
+    tasks: dict[str, TaskState] = {}        # insertion order = creation order
+
+
+def replay(events: list[Event]) -> RunState:
+    """Rebuild a run's state from its events, in order."""
+    if not events or not isinstance(events[0], RunStarted):
+        raise ReplayError("a run's log must start with run_started")
+
+    first = events[0]
+    run = RunState(
+        run_id=first.run_id,
+        scenario=first.scenario,
+        max_attempts=first.max_attempts,
+        max_turns=first.max_turns,
+        timeout_s=first.timeout_s,
+        faults=first.faults,
+    )
+
+    def task(task_id: str) -> TaskState:
+        if task_id not in run.tasks:
+            raise ReplayError(f"event refers to unknown task {task_id!r}")
+        return run.tasks[task_id]
+
+    def attempt(task_id: str, n: int) -> AttemptState:
+        attempts = task(task_id).attempts
+        if not attempts or attempts[-1].n != n:
+            raise ReplayError(f"event refers to attempt {n} of {task_id!r}, which isn't the current attempt")
+        return attempts[-1]
+
+    for e in events[1:]:
+        match e:
+            case RunStarted():
+                raise ReplayError("run_started appears twice")
+            case RunEnded():
+                run.status, run.reason = e.status, e.reason
+            case TaskCreated():
+                if e.task_id in run.tasks:
+                    raise ReplayError(f"task {e.task_id!r} created twice")
+                run.tasks[e.task_id] = TaskState(
+                    task_id=e.task_id, expert=e.expert, goal=e.goal,
+                    criteria=e.criteria, depends_on=e.depends_on,
+                )
+            case AttemptStarted():
+                t = task(e.task_id)
+                t.status = "running"
+                t.attempts.append(AttemptState(n=e.attempt, expert=e.expert, brief=e.brief))
+            case FaultInjected():
+                attempt(e.task_id, e.attempt).faults.append(e)
+            case ModelTurn() | ToolCall():
+                attempt(e.task_id, e.attempt).steps.append(e)
+            case TestsWritten():
+                attempt(e.task_id, e.attempt).tests = e
+            case AttemptEnded():
+                a = attempt(e.task_id, e.attempt)
+                a.ended_by, a.turns_used, a.elapsed_s = e.ended_by, e.turns_used, e.elapsed_s
+                a.output_ref, a.error = e.output_ref, e.error
+            case AuditCompleted():
+                attempt(e.task_id, e.attempt).audit = e
+            case TaskAccepted():
+                t = task(e.task_id)
+                t.status, t.final_reason = "accepted", e.reason
+            case TaskStopped():
+                t = task(e.task_id)
+                t.status, t.final_reason, t.next_action = "stopped", e.reason, e.next_action
+
+    return run
