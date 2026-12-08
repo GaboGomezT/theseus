@@ -358,3 +358,23 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** `harness/` contains no scenario-specific code. Each demo scenario bundles its inputs and fault settings, and M5's scenario becomes a sibling folder. From M3, a scenario becomes "a prompt plus input files plus faults".
 
 **Defense:** "The harness doesn't know about any particular task; tasks arrive at runtime, and the demo scenarios are just scripted inputs."
+
+## D-016: One folder per expert; access follows each role's job
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A5, A10, E
+- **Status:** Accepted
+
+**Question:** How are the test writer and the implementer kept apart on disk (D-011, D-014), and what can the auditor access?
+
+**Options considered:**
+- (a) A separate root folder per expert (`runs/<id>/tests/`, `runs/<id>/workspace/`), with input files copied into each, and each expert's tools bound to its own root (pros: isolation built into the structure, easy to explain / cons: input files are duplicated)
+- (b) One shared workspace with `tests/` on a blocklist for the implementer (pros: closer to D-014's wording / cons: isolation depends on the blocklist being right)
+
+**Decision:** (a). Each LLM expert's file tools are confined to its own root, so the implementer can't reach the tests because they're outside its world. The rule behind it is least privilege: each agent gets exactly the access its job needs. Harness code (the orchestrator, the deterministic auditor checks) is trusted and reads or writes whatever its job needs. When the auditor gets its LLM part (D-013), it gets read access to both experts' folders and write access to neither.
+
+**Rationale:** "I still think we need one folder per expert, with the auditor working as described." The owner checked that the auditor needing both folders doesn't break the pattern: the pattern is access per role, not one folder per agent.
+
+**Consequences:** Input files (e.g. `orders.json`) are copied into each expert's root when its task starts. Known gap: `run_python` executes real Python, which can open files outside the root. Path checks only cover the file tools. Accepted for M1, because every `run_python` call is logged; real isolation is M7.
+
+**Defense:** "Each expert has its own sandbox folder, enforced in code. The implementer never sees the tests because they don't exist in its world, and the auditor can read both but edit neither."
