@@ -21,6 +21,11 @@ SKIP_DIRS = {".git", ".venv", "__pycache__"}
 SKIP_FILES = {".DS_Store"}
 
 
+def minimal_env() -> dict[str, str]:
+    """Environment for code the model wrote: no secrets such as ANTHROPIC_API_KEY (D-014)."""
+    return {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
+
+
 def _is_env_file(path: Path) -> bool:
     return path.name == ".env" or path.name.startswith(".env.")
 
@@ -90,12 +95,10 @@ class Toolbox:
         if script.suffix != ".py" or not script.is_file():
             raise ValueError(f"not a Python file in your workspace: {input['path']}")
 
-        # Minimal environment: the script must not inherit secrets such as ANTHROPIC_API_KEY.
-        env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
         try:
             result = subprocess.run(
                 [sys.executable, str(script)],
-                cwd=self.root, env=env, capture_output=True, text=True, timeout=RUN_TIMEOUT_S,
+                cwd=self.root, env=minimal_env(), capture_output=True, text=True, timeout=RUN_TIMEOUT_S,
             )
         except subprocess.TimeoutExpired:
             return f"Timed out after {RUN_TIMEOUT_S} seconds."

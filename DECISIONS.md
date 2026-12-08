@@ -485,3 +485,32 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** A plain-text reply can no longer be ruled out, but it's always caught, bounded by the turn limit, and visible in the record. Text-only experts (M3) will need their own finishing rule.
 
 **Defense:** "The model can't be forced to submit, so the harness catches every reply without a tool call and sends it back, at most 30 turns, all logged, and the hand-in is schema-checked by the API."
+
+## D-022: How a test suite is audited: a raising stub, a fresh copy, rules TS1–TS4
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A5, A7
+- **Status:** Accepted
+
+**Question:** How exactly does the auditor check a test writer's suite (D-009)? The real smoke test showed that the stub's behaviour matters: a stub returning `[]` makes the "unknown status returns an empty list" tests pass.
+
+**Options considered:**
+- Stub: (a) raise `NotImplementedError`, (b) return `None`, (c) return `[]`
+- Where: in the test writer's folder, or in a fresh copy per audit
+- Feedback: filtered to criteria (as for the implementer, D-011), or full detail
+
+**Decision:**
+- The stub raises `NotImplementedError`. It's generated from the function name alone: `def <function>(*args, **kwargs): raise NotImplementedError`.
+- Each audit runs in a fresh copy, `runs/<id>/audit/<task>-attempt-<n>/` (submitted test files + input files + stub), and pytest runs in a separate process with the same minimal environment as `run_python`. Results are read from pytest's JUnit XML report.
+- Named validation rules:
+  - **TS1:** the submitted files exist, are named `test_*.py`, and load
+  - **TS2:** every test name is `test_<criterion id>_…` with an ID from the task's criteria
+  - **TS3:** every criterion has at least one test
+  - **TS4:** every test fails against the stub
+- On rejection, the test writer gets full detail (the rules, tests and criteria involved). D-011's filtering only protects the implementer from seeing tests.
+
+**Rationale:** The owner agreed with the recommendation.
+
+**Consequences:** Audits are reproducible and stay on disk as judged. Test code is executed (it's real Python), so it runs in a subprocess without secrets. Real isolation is M7. The `tests_written` event is built from the tests pytest actually collected.
+
+**Defense:** "A suite is accepted only if every criterion has a correctly tagged test and every test fails against a function that does nothing, so each test proves something before any implementation exists."
