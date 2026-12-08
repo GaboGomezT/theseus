@@ -74,7 +74,7 @@ def test_implementer_can_declare_conflicting_criteria():
     assert "conflicting_criteria" in IMPLEMENTER.config.system_prompt
 
 
-def test_implementer_is_told_how_a_conflict_gets_proven():
+def test_implementer_is_told_to_fix_without_breaking_what_passes():
     prompt = IMPLEMENTER.config.system_prompt
-    assert "meet the criterion the feedback names" in prompt  # D-026: saves an attempt
-    assert "Resubmitting unchanged code proves nothing" in prompt
+    assert "without breaking the ones that pass" in prompt  # D-027
+    assert "even if that breaks" not in prompt              # D-026's advice to create alternation is gone

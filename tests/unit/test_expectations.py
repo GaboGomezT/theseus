@@ -32,6 +32,7 @@ def test_impossible_as_designed_matches_its_expectation(tmp_path):
         submit(["filter_orders.py"], "C3 and C5 contradict", ["C3", "C5"]),
         reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": CORRECT, "new_str": RAISES})),
         submit(["filter_orders.py"], "C3 and C5 contradict", ["C3", "C5"]),
+        submit(["filter_orders.py"], "C3 and C5 contradict", ["C3", "C5"]),
     ]
     assert check(fake_run(tmp_path, "impossible", script), EXPECTED["impossible"]) == []
 
@@ -40,8 +41,7 @@ def test_impossible_without_a_declared_conflict_is_flagged(tmp_path):
     script = write_and_submit("test_orders.py", SUITE + C5_TEST) + write_and_submit("filter_orders.py", CORRECT, summary="")
     script += [reply(tool_use("submit", {"files": ["filter_orders.py"], "summary": ""}))] * 2
     problems = check(fake_run(tmp_path, "impossible", script), EXPECTED["impossible"])
-    assert "implementer used 3 attempts, expected 2" in problems
-    assert "implementer's next action doesn't mention C3" in problems
+    assert problems == ["implementer's next action doesn't mention C3"]  # without a claim, only the failing C5 is named
 
 
 def test_corrupted_as_designed_matches_its_expectation(tmp_path):

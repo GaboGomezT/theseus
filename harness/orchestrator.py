@@ -130,6 +130,7 @@ class Orchestrator:
         history: list[str] = []          # per-attempt outcome, for the stop reason
         last_summary = ""
         known = {c.id for c in s.criteria}
+        claimed: set[str] = set()        # criteria the expert has said conflict (D-027: recorded, never decisive)
 
         for n in range(1, self.max_attempts + 1):
             brief = t.expert.build_brief(s.goal, brief_criteria, feedback)
@@ -158,23 +159,22 @@ class Orchestrator:
                 self.emit(ev.TaskAccepted, task_id=t.task_id, attempt=n,
                           reason=f"accepted on attempt {n}/{self.max_attempts}")
                 return True
+            failed_per_attempt = self.failed_per_attempt(t.task_id)
             feedback = audit.feedback
-            line = f"attempt {n}: rejected on {', '.join(audit.failed_criteria) or 'structure'}"
+            if t.expert is IMPLEMENTER:
+                feedback += self.preserve_and_repair(failed_per_attempt, known)
 
-            # D-026: an expert's conflict claim stops the task early only when the audits prove it.
+            # D-027: a conflict claim is recorded and flagged, but never ends a task: pass/fail results
+            # can't tell a conflict from a regression, so only the attempt limit stops a task.
+            line = f"attempt {n}: rejected on {', '.join(audit.failed_criteria) or 'structure'}"
             if declared:
-                proof = self.conflict_proof(t.task_id, declared, known)
-                if proof:
-                    self.emit(ev.TaskStopped, task_id=t.task_id,
-                              reason=(f"conflict between {', '.join(declared)} proven by the audits on attempt "
-                                      f"{n}/{self.max_attempts}: {proof}. Expert's note: {last_summary}"),
-                              next_action=(f"Resolve the conflict between {', '.join(declared)}: decide which one "
-                                           f"applies, change the criteria, then re-run."))
-                    return False
-                line += f" (expert reports a {'/'.join(declared)} conflict, not confirmed by the audits)"
+                claimed |= set(declared)
+                pattern = ("failures alternated between them, consistent with a conflict but not proof"
+                           if self.alternated(failed_per_attempt, set(declared)) else "not shown by the audits")
+                line += f" (expert reports a {'/'.join(declared)} conflict; {pattern})"
             history.append(line)
 
-        self.stop(t, history, last_summary)
+        self.stop(t, history, last_summary, claimed)
         return False
 
     def audit(self, t: Task, n: int, files: list[str]) -> AuditResult:
@@ -200,30 +200,36 @@ class Orchestrator:
                   evidence=audit.evidence, failed_criteria=audit.failed_criteria, feedback=audit.feedback)
         return audit
 
-    def conflict_proof(self, task_id: str, declared: list[str], known: set[str]) -> str | None:
-        """D-026: is there audit evidence that the declared criteria conflict?
+    def failed_per_attempt(self, task_id: str) -> list[tuple[int, set[str]]]:
+        """(attempt number, failed criteria) for every audited attempt of a task, from the log."""
+        attempts = ev.replay(self.log.read()).tasks[task_id].attempts
+        return [(a.n, set(a.audit.failed_criteria)) for a in attempts if a.audit]
 
-        A conflict means each criterion can be met on its own but never together. A single attempt
-        where one passes and the other fails looks exactly like a bug, so the evidence must span
-        attempts: every declared criterion has passed in some audited attempt and failed in
-        another, no audited attempt met all of them, and the latest failures are all declared.
-        Returns the evidence as text, or None if the conflict isn't proven.
+    @staticmethod
+    def preserve_and_repair(failed_per_attempt: list[tuple[int, set[str]]], known: set[str]) -> str:
+        """D-027: tell a retry what it must keep and what it broke, in criteria only (D-011)."""
+        (_, now), earlier = failed_per_attempt[-1], failed_per_attempt[:-1]
+        lines = []
+        keep = sorted(known - now)
+        if keep:
+            lines.append(f"Keep passing: {', '.join(keep)}. Your current code meets these; don't break them.")
+        for c in sorted(now):
+            passed_in = [n for n, failed in earlier if c not in failed]
+            if passed_in:
+                lines.append(f"Regressed: {c} passed in attempt {passed_in[-1]} but fails now. "
+                             f"Restore it without losing what now passes.")
+        return ("\n" + "\n".join(lines)) if lines else ""
+
+    @staticmethod
+    def alternated(failed_per_attempt: list[tuple[int, set[str]]], claim: set[str]) -> bool:
+        """Did failures move between the claimed criteria (each passed once, failed once, never all met)?
+
+        A flag for people, not a decision (D-027): a regression produces the same pattern.
         """
-        audits = [a.audit for a in ev.replay(self.log.read()).tasks[task_id].attempts if a.audit]
-        failed_per_attempt = [set(a.failed_criteria) for a in audits]
-        claim = set(declared)
-        if not failed_per_attempt or not failed_per_attempt[-1] or not failed_per_attempt[-1] <= claim:
-            return None
-        for c in claim:
-            passed_somewhere = any(c not in failed for failed in failed_per_attempt)
-            failed_somewhere = any(c in failed for failed in failed_per_attempt)
-            if not (passed_somewhere and failed_somewhere):
-                return None
-        if any(not (claim & failed) for failed in failed_per_attempt):
-            return None  # some attempt met every declared criterion: they don't conflict
-        return "; ".join(
-            f"attempt {i} met {', '.join(sorted(claim - f)) or 'none'} but not {', '.join(sorted(claim & f))}"
-            for i, f in enumerate(failed_per_attempt, start=1)
+        failed = [f for _, f in failed_per_attempt]
+        return (
+            all(any(c in f for f in failed) and any(c not in f for f in failed) for c in claim)
+            and all(claim & f for f in failed)
         )
 
     def corrupt_output(self, audit_dir: Path) -> None:
@@ -231,14 +237,18 @@ class Orchestrator:
         f = self.scenario.function
         (audit_dir / self.scenario.module).write_text(f"def {f}(*args, **kwargs):\n    return []\n")
 
-    def stop(self, t: Task, history: list[str], summary: str) -> None:
+    def stop(self, t: Task, history: list[str], summary: str, claimed: set[str] = frozenset()) -> None:
         """D-023: say why the task stopped and what the user should do next."""
         state = ev.replay(self.log.read()).tasks[t.task_id]
         involved = sorted({c for a in state.attempts if a.audit for c in a.audit.failed_criteria})
         reason = f"{len(history)}/{self.max_attempts} attempts without acceptance ({'; '.join(history)})"
         if summary:
             reason += f". Expert's last note: {summary}"
-        if involved:
+        if claimed:
+            next_action = (f"Suspected conflict between {', '.join(sorted(claimed))} (reported by the expert, not "
+                           f"provable from test results). Decide which criterion applies, change the criteria, "
+                           f"then re-run.")
+        elif involved:
             next_action = (f"Review criteria {', '.join(involved)}: they could not be met within "
                            f"{self.max_attempts} attempts. Change the criteria or the task, then re-run.")
         else:

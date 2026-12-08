@@ -567,7 +567,7 @@ main.py            # CLI: start a run, print a run's record
 - **Date:** 2026-12-08
 - **Milestone:** M1
 - **Requirements:** A5, A7, E
-- **Status:** Partially superseded by D-026 (a conflict is proven by audits across attempts, not by one audit)
+- **Status:** Partially superseded by D-026 and D-027 (a conflict claim no longer stops a task early)
 
 **Question:** In the first real run 2, the implementer said on attempt 1 that C3 and C5 contradict, but the orchestrator only looks at audit verdicts, so it spent two more attempts on resubmissions that couldn't change anything. And the stop's `next_action` named only C5, the criterion that failed. What should change, and how is the retry limit still demonstrated?
 
@@ -592,7 +592,7 @@ main.py            # CLI: start a run, print a run's record
 - **Date:** 2026-12-08
 - **Milestone:** M1
 - **Requirements:** A5, A7, E
-- **Status:** Accepted
+- **Status:** Superseded by D-027
 
 **Question:** An evaluator showed that D-025's rule stops a solvable task. The implementer omitted `P`, claimed C1 and C2 conflict, the audit failed only C2, and because C2 was in the claim (`failed ⊆ declared`), the task stopped on attempt 1. What should count as evidence of a conflict?
 
@@ -609,3 +609,27 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** A solvable task can no longer be stopped by a wrong claim. A real conflict stops on attempt 2 at the earliest, or at the limit if the expert never tries the other side. The `impossible` variant now expects 2 attempts. A conflict on attempt 1 can only be judged by the LLM auditor later.
 
 **Defense:** "One audit can't tell a bug from a conflict, since both look like one criterion passing and one failing. Only a conflict makes the failure move when you fix it, so we stop early only when the audits show that, and we say so with the attempts as evidence."
+
+## D-027: A conflict claim never stops a task; retries are told what to keep and what they broke
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A5, A7, E
+- **Status:** Accepted
+
+**Question:** An evaluator showed that D-026's proof stops a solvable task too. Attempt 1 missed `P` (failed C2), attempt 2 fixed `paid` but broke `shipped` (failed C1), the expert claimed a C1/C2 conflict both times, and the failures "alternated", so the task stopped at 2/3, while a correct third version would have passed. What, if anything, can justify stopping early on a conflict?
+
+**Options considered:**
+- Keep D-026's alternation proof (wrong: a regression while fixing makes failures move exactly like a conflict does, so pass/fail results across attempts can't tell them apart)
+- Prove the conflict from the tests: show that the two criteria's tests use the same input and require incompatible outcomes (not possible with the current auditor: its evidence is test names, pass/fail and free-text assertion messages, with nothing structured about inputs or required outcomes)
+- No early stop on conflict claims; record and flag them, and stop only at the attempt limit
+
+**Decision:**
+1. A conflict claim never ends a task; only the attempt limit does. The claim stays on record (the `submit` call, and the attempt's line in the stop reason). If failures alternated between the claimed criteria, it's flagged as "consistent with a conflict but not proof", otherwise as "not shown by the audits". A stop after a claim has a `next_action` naming the suspected conflict for the user to decide.
+2. An implementer retry's feedback adds what to keep and what was broken, in criteria only (D-011): "Keep passing: …" and "Regressed: C1 passed in attempt 1 but fails now…", computed from the audits already in the log.
+3. The implementer's prompt no longer tells it to meet the named criterion "even if that breaks the other one" (D-026's step-saving advice, which manufactured alternation). It now says: fix the failing criteria without breaking the passing ones, and declare a conflict if it still believes in one.
+
+**Rationale:** The owner accepted all three. The finding showed that D-026's defence ("only a conflict makes the failure move") was false.
+
+**Consequences:** No pattern in test results can stop a solvable task early. Real conflicts (C3/C5) run to the limit, which costs up to 3 attempts. The `impossible` variant expects 3 attempts and a `next_action` naming C3 and C5. Stopping early on a conflict waits for evidence that can show one: the LLM auditor judging the criteria as written (D-013), or asking the user mid-task (D-017 note, M6).
+
+**Defense:** "A conflict is a property of the requirements, not of an expert's attempts. Test results can't separate a contradiction from a regression, so the harness never stops on that basis. It tells the expert what to keep and what it broke, and gives the decision to the user when the attempts run out."

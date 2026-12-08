@@ -104,6 +104,7 @@ def test_undeclared_contradiction_stops_at_the_limit_with_reason_and_next_action
     assert [a.audit.failed_criteria for a in t2.attempts] == [["C5"]] * 3
     assert "C5" in t2.next_action
     assert "Expert's note: C3 and C5 contradict" in t2.next_action  # D-025 (A)
+    assert "Suspected conflict" not in t2.next_action                # no claim was made in this run
 
 
 def test_a_stopped_dependency_means_the_next_task_never_starts(tmp_path):
@@ -181,25 +182,72 @@ def test_an_unproven_conflict_claim_does_not_stop_a_solvable_task(tmp_path):
     assert claim.input["conflicting_criteria"] == ["C1", "C2"]               # the concern stays on record
 
 
-def test_a_conflict_is_proven_when_the_failure_moves_between_the_declared_criteria(tmp_path):
+BREAKS_C1 = LOADER + '''def filter_orders(status):
+    if status == "shipped":
+        return []
+    want = {"paid", "P"} if status == "paid" else {status}
+    return sorted((o for o in ORDERS if o["status"] in want), key=lambda o: o["id"])
+'''
+
+
+def test_a_regression_while_fixing_is_not_a_conflict_and_attempt_three_runs(tmp_path):
+    """Regression (D-027): fixing C2 breaks C1, so failures alternate C2 → C1 under a C1/C2 conflict
+    claim. That's a regression, not a conflict: attempt 3 must run, told what to keep and repair."""
+    script = write_and_submit("test_orders.py", SUITE) + [
+        reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": "", "new_str": MISSES_C2})),
+        submit(["filter_orders.py"], "C1 and C2 conflict", ["C1", "C2"]),                     # fails C2
+        reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": MISSES_C2, "new_str": BREAKS_C1})),
+        submit(["filter_orders.py"], "C1 and C2 conflict", ["C1", "C2"]),                     # fails C1
+        reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": BREAKS_C1, "new_str": CORRECT})),
+        submit(["filter_orders.py"], "fixed shipped"),                                          # all pass
+    ]
+    state, _ = run(tmp_path, "retry", script)
+
+    t2 = state.tasks["T2"]
+    assert [a.audit.failed_criteria for a in t2.attempts[:2]] == [["C2"], ["C1"]]
+    assert t2.status == "accepted"
+    assert t2.final_reason == "accepted on attempt 3/3"
+    third_brief = t2.attempts[2].brief
+    assert "Keep passing: C2, C3, C4." in third_brief
+    assert "Regressed: C1 passed in attempt 1 but fails now." in third_brief
+    claims = [st.input["conflicting_criteria"] for a in t2.attempts[:2] for st in a.steps
+              if st.type == "tool_call" and st.tool == "submit"]
+    assert claims == [["C1", "C2"], ["C1", "C2"]]                           # both claims stay on record
+
+
+def test_retry_feedback_says_what_to_keep(tmp_path):
+    script = write_and_submit("test_orders.py", SUITE) + write_and_submit("filter_orders.py", MISSES_C2, summary="") + [
+        reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": MISSES_C2, "new_str": CORRECT})),
+        submit(["filter_orders.py"]),
+    ]
+    state, _ = run(tmp_path, "retry", script)
+    second_brief = state.tasks["T2"].attempts[1].brief
+    assert "Keep passing: C1, C3, C4." in second_brief
+    assert "Regressed" not in second_brief                                   # C2 never passed: nothing regressed
+    assert "test_" not in second_brief                                       # still criteria only (D-011)
+
+
+def test_a_real_conflict_runs_to_the_limit_and_is_flagged_as_suspected(tmp_path):
+    """C3/C5: failures alternate, which is consistent with a conflict but can't prove one (D-027)."""
     script = write_and_submit("test_orders.py", SUITE + C5_TEST) + [
         reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": "", "new_str": CORRECT})),
-        submit(["filter_orders.py"], NOTE, ["C3", "C5"]),                                     # meets C3, fails C5
+        submit(["filter_orders.py"], NOTE, ["C3", "C5"]),                                     # fails C5
         reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": CORRECT, "new_str": RAISES})),
-        submit(["filter_orders.py"], NOTE, ["C3", "C5"]),                                     # meets C5, fails C3
+        submit(["filter_orders.py"], NOTE, ["C3", "C5"]),                                     # fails C3
+        submit(["filter_orders.py"], NOTE, ["C3", "C5"]),                                     # fails C3
     ]
     state, _ = run(tmp_path, "impossible", script)
 
     t2 = state.tasks["T2"]
-    assert [a.audit.failed_criteria for a in t2.attempts] == [["C5"], ["C3"]]
+    assert [a.audit.failed_criteria for a in t2.attempts] == [["C5"], ["C3"], ["C3"]]
     assert t2.status == "stopped"
-    assert "conflict between C3, C5 proven by the audits on attempt 2/3" in t2.final_reason
-    assert "attempt 1 met C3 but not C5; attempt 2 met C5 but not C3" in t2.final_reason
-    assert "Resolve the conflict between C3, C5" in t2.next_action
+    assert "3/3 attempts without acceptance" in t2.final_reason
+    assert "failures alternated between them, consistent with a conflict but not proof" in t2.final_reason
+    assert t2.next_action.startswith("Suspected conflict between C3, C5")
 
 
-def test_a_conflict_claim_without_moving_failures_runs_to_the_limit_and_stays_on_record(tmp_path):
-    """The real run 2 behaviour: the expert holds C3 and resubmits; the conflict is never shown."""
+def test_a_conflict_claim_without_moving_failures_is_flagged_as_unsupported(tmp_path):
+    """The first real run 2: the expert holds C3 and resubmits; the claim stays on record."""
     script = write_and_submit("test_orders.py", SUITE + C5_TEST) + [
         reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": "", "new_str": CORRECT})),
         submit(["filter_orders.py"], NOTE, ["C3", "C5"]),
@@ -210,24 +258,8 @@ def test_a_conflict_claim_without_moving_failures_runs_to_the_limit_and_stays_on
 
     t2 = state.tasks["T2"]
     assert len(t2.attempts) == 3
-    assert "3/3 attempts without acceptance" in t2.final_reason
-    assert "expert reports a C3/C5 conflict, not confirmed by the audits" in t2.final_reason
+    assert "expert reports a C3/C5 conflict; not shown by the audits" in t2.final_reason
     assert "Expert's note: C3 and C5 contradict" in t2.next_action
-
-
-def test_failures_outside_the_claim_never_prove_a_conflict(tmp_path):
-    script = write_and_submit("test_orders.py", SUITE + C5_TEST) + [
-        reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": "", "new_str": MISSES_C2})),
-        submit(["filter_orders.py"], NOTE, ["C3", "C5"]),                                     # fails C2 and C5
-        reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": MISSES_C2, "new_str": RAISES})),
-        submit(["filter_orders.py"], NOTE, ["C3", "C5"]),                                     # fails C3
-        submit(["filter_orders.py"], NOTE, ["C3", "C5"]),                                     # fails C3
-    ]
-    state, _ = run(tmp_path, "impossible", script)
-    t2 = state.tasks["T2"]
-    # Attempt 2 proves it: C3 met in 1 / failed in 2, C5 failed in 1 / met in 2, never both met.
-    assert [a.audit.failed_criteria for a in t2.attempts] == [["C2", "C5"], ["C3"]]
-    assert "proven by the audits on attempt 2/3" in t2.final_reason
 
 
 def test_unknown_criterion_ids_in_a_conflict_claim_are_ignored(tmp_path):

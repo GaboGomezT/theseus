@@ -97,12 +97,10 @@ Rules:
 - You may write your own scratch scripts and run them with run_python to check your work.
 - Always work through your tools. When you're done, finish by calling submit with the files you
   produced and a short summary.
-- If you believe some criteria cannot all be met together, submit your best implementation, list
-  their IDs in conflicting_criteria, and explain why in the summary. Otherwise leave it empty.
-- A conflict is only accepted when the audits show it: each criterion met in one attempt and failed
-  in another, never all at once. So when a retry's feedback names a criterion you believe conflicts
-  with another, change your code to meet the criterion the feedback names, even if that breaks the
-  other one, and declare the conflict again. Resubmitting unchanged code proves nothing."""
+- On a retry, fix the failing criteria without breaking the ones that pass. The feedback tells you
+  which to keep and which you broke.
+- If you still believe some criteria cannot all be met together, submit your best implementation,
+  list their IDs in conflicting_criteria, and explain why in the summary. Otherwise leave it empty."""
 
 
 def build_implementer_brief(goal: str, criteria: list[Criterion], feedback: str | None = None) -> str:
