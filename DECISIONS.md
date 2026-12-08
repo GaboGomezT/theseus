@@ -151,7 +151,7 @@ Every engineering decision for the Research Agent Teams harness, newest at the b
 - **Date:** 2026-12-08
 - **Milestone:** M1
 - **Requirements:** A3, A5
-- **Status:** Accepted
+- **Status:** Superseded by D-007
 
 **Question:** Which agents exist in M1?
 
@@ -166,3 +166,108 @@ Every engineering decision for the Research Agent Teams harness, newest at the b
 **Consequences:** The orchestrator must not assume a single expert. Delegation takes the expert role as a parameter, so M3 adds experts without rewriting the loop.
 
 **Defense:** "M1 proves the loop with the smallest cast; the expert roster is a separate decision made in M3."
+
+## D-007: A test-writer expert from M1; the implementer never writes the auditor's tests
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A3, A5, A7
+- **Status:** Accepted
+
+**Question:** Who writes the tests the auditor runs, given that every user task is different?
+
+**Options considered:**
+- (a) Hand-written for each demo task (pros: deterministic / cons: works only for tasks known in advance, so it doesn't generalize)
+- (b) A test-writer expert generates them from the acceptance criteria, before implementation (pros: works for any task, and it's needed later anyway / cons: generated tests can be wrong or incomplete, which is M5's scenario)
+- (c) The implementer writes its own tests (rejected: it would grade its own work and could weaken a test to pass)
+
+**Decision:** (b), starting in M1. M1's agents are the orchestrator, a test-writer expert, an implementer expert, and the auditor (this supersedes D-006). The test writer works from the task's acceptance criteria, before implementation. Invariant: **the implementer never writes or edits the tests the auditor runs.**
+
+**Rationale:** "We should go straight to B. We can create the test-writing expert starting now. We're going to do it anyways, and it doesn't cost that much to do it now."
+
+**Consequences:** M1 now delegates two tasks with a dependency (write tests → implement), so task tracking has to handle ordering from the start. The test writer's own output needs auditing, otherwise a bad test could reject good code or pass bad code. How that audit works is still open. Generated tests make the demo less deterministic than hand-written ones. The test writer's handling of the contradictory criteria in run 2 is still open.
+
+**Defense:** "Tests come from an expert who only sees the acceptance criteria and never the implementation, so the implementer can't shape the tests that judge it."
+
+## D-008: M1 slice: `filter_orders` over a JSON mock DB
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A1, E
+- **Status:** Accepted
+
+**Question:** What exactly is the M1 slice of the mock DB API (D-003)?
+
+**Decision (proposed by Claude, accepted by the owner):**
+- Mock DB: `data/orders.json`, a list of orders with `id`, `customer_id`, `status`, `total_cents`, `created_at`.
+- Function: `filter_orders(status: str) -> list[dict]`.
+- Criteria: (1) returns the orders whose status matches; (2) status `"paid"` also matches the legacy code `"P"`; (3) an unknown status returns an empty list; (4) results are sorted by `id`, ascending.
+- Run 1: criterion 2 is dropped from the first implementer brief (D-002).
+- Run 2: criterion 3 is paired with a contradicting "an unknown status raises `ValueError`".
+
+**Rationale:** "It's just a mock example, so no big engineering decisions there." Criterion 2 is a realistic legacy-data quirk that no model would assume.
+
+**Consequences:** The M4 hidden field gets added to this dataset later.
+
+**Defense:** "A small, realistic slice where one requirement can't be guessed, so attempt 2's fix can only have come from the auditor's feedback."
+
+## D-009: How the test writer's output is checked
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A5
+- **Status:** Accepted
+
+**Question:** Who checks the test writer, so that bad tests don't reject good code or accept bad code?
+
+**Options considered:**
+- (a) Structural rules: each test is tagged with the criterion it covers, every criterion has at least one test, and the tests import and run (deterministic, but it misses wrong assertions)
+- (b) Red check: run the tests against an empty stub of the function, where every test must fail (deterministic, and it catches tests that prove nothing)
+- (c) An LLM review of the tests against the criteria (catches wrong assertions, but it's a judgment call)
+
+**Decision:** (a) + (b) in M1. (c) is deferred.
+
+**Rationale:** "A and B in M1. They are deterministic and can help us weed out some useless tests and have a baseline that every criterion has one test."
+
+**Consequences:** Tests must carry criterion IDs. The harness needs a stub of the target function. A test that asserts the wrong thing can still get through until (c) or M5's cross-phase audit exists.
+
+**Defense:** "Before any implementation exists, every criterion has a test, and every test fails against an empty stub. A test that passes on nothing isn't evidence."
+
+## D-010: The test writer is mechanical; contradictions surface downstream
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A5, E
+- **Status:** Accepted
+
+**Question:** In run 2, the criteria contradict each other. Should the test writer flag that, or just write one test per criterion?
+
+**Options considered:**
+- (a) The test writer may report "contradictory criteria", and the orchestrator stops and asks the user (realistic, but run 2 would no longer show the retry limit being reached)
+- (b) The test writer writes one test per criterion without judging the criteria, so the contradiction reaches implementation and the retry limit
+
+**Decision:** (b). The test writer translates criteria into tests and doesn't judge them. Criterion 2 is dropped only from the implementer's brief; the test writer always sees the full criteria (confirms D-008).
+
+**Rationale:** "The one who needs to spot the contradiction needs to be maybe a mix of the implementer and the auditor, but definitely not the test writer."
+
+**Consequences:** Contradictions are detected by the implementer (it can't satisfy both criteria) and the auditor (the same criteria keep failing in alternation across attempts), and surface in the stop reason. Checking the criteria themselves before work starts is a possible future improvement.
+
+**Defense:** "Each role has one job: the test writer turns criteria into executable checks. Judging whether the requirements make sense belongs to whoever has the evidence that they can't be met."
+
+## D-011: Tests are hidden from the implementer; feedback reveals only the failing criterion
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A5, A7, E
+- **Status:** Accepted
+
+**Question:** Can the implementer see and run the test writer's tests during its attempt? And how much does the auditor's feedback reveal?
+
+**Options considered:**
+- (i) The implementer sees and runs the tests (pros: realistic red-green testing, fewer attempts / cons: it fixes dropped criteria before the audit, which defeats the fault demo and M5, the auditor becomes a formality, and the implementer can overfit to the tested inputs)
+- (ii) The tests are hidden, and only the auditor runs them (pros: an independent check, a working fault demo, no overfitting / cons: more attempts, and everything depends on specific feedback)
+- (iii) The implementer sees only the tests for criteria in its brief (pros: clever / cons: couples tests to briefs, more code, harder to explain)
+- Feedback contents: only the failing criterion, the criterion plus the assertion message, or the full test code
+
+**Decision:** (ii). The implementer works only from its brief, and its tools are blocked from the test directory in code, the same way `.env` is blocked. It may write and run its own scratch checks, but only the auditor's hidden suite counts. The auditor's feedback for a retry contains **only the failing criteria** (ID and text): no test code, inputs or assertion messages.
+
+**Rationale:** The owner chose (ii), and limited the feedback to the failing criterion.
+
+**Consequences:** The implementer can't overfit to tests it can't see. The retry brief tells it *what* requirement it missed, not *how* that requirement is checked. The full evidence (failing tests, assertion messages) stays in the event log for people to inspect; only the feedback sent to the implementer is filtered. Criteria must be written clearly enough to act on alone.
+
+**Defense:** "The implementer never sees the tests that judge it, like a holdout set. On a retry it learns which requirement it missed, not the test's answers."
