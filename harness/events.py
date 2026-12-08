@@ -4,11 +4,13 @@ A run is recorded as an append-only list of events, one JSON object per line in
 runs/<run_id>/events.jsonl. Events are never edited or deleted; the current state
 of a run is always rebuilt by replaying them.
 
-This module only defines what an event *is*. Writing them to disk (EventLog) and
-rebuilding state from them (replay) come in the next chunks.
+This module defines what an event is and how the log is written and read.
+Rebuilding state from the events (replay) comes in the next chunk.
 """
 
+import os
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter
@@ -112,6 +114,23 @@ class AttemptEnded(EventBase):
     error: str | None = None       # set when ended_by == "error"
 
 
+class TestCase(BaseModel):
+    """One test in a written suite, and the criterion it covers."""
+
+    name: str
+    criterion: str               # criterion id, e.g. "C2"
+
+
+class TestsWritten(EventBase):
+    """The test writer submitted a suite (D-007). Emitted before the suite is audited (D-009)."""
+
+    type: Literal["tests_written"] = "tests_written"
+    task_id: str
+    attempt: int
+    files: list[str]             # test files, relative to the run directory
+    tests: list[TestCase]        # what D-009's "every criterion has a test" rule checks
+
+
 class AuditCompleted(EventBase):
     type: Literal["audit_completed"] = "audit_completed"
     task_id: str
@@ -120,17 +139,6 @@ class AuditCompleted(EventBase):
     evidence: list[str]            # full evidence for humans: failing tests, assertion messages (D-011)
     failed_criteria: list[str] = []  # criterion ids
     feedback: str = ""             # what goes into the retry brief: failing criteria only (D-011)
-
-
-class TestAuditCompleted(AuditCompleted):
-    """Audit of the test writer's suite rather than of an implementation.
-
-    Same verdict/evidence/feedback shape; a separate type only so the log says plainly
-    which kind of audit happened. Still an AuditCompleted for code that handles both.
-    """
-
-    type: Literal["test_audit_completed"] = "test_audit_completed"
-    checks: str = "test suite: every criterion has a test, and every test fails against an empty stub (D-009)"
 
 
 # ---------- Step level (inside an attempt) ----------
@@ -178,7 +186,7 @@ Event = Annotated[
     | FaultInjected
     | AttemptEnded
     | AuditCompleted
-    | TestAuditCompleted
+    | TestsWritten
     | ModelTurn
     | ToolCall,
     Field(discriminator="type"),
@@ -190,3 +198,40 @@ EVENT_ADAPTER = TypeAdapter(Event)
 def parse_event(line: str) -> Event:
     """Turn one JSON line from events.jsonl back into its event object."""
     return EVENT_ADAPTER.validate_json(line)
+
+
+# ---------- Writing and reading the log ----------
+
+
+class EventLog:
+    """The append-only log of one run: runs/<run_id>/events.jsonl.
+
+    The only way to write is append(); nothing here edits or deletes a line.
+    """
+
+    def __init__(self, run_dir: Path, run_id: str):
+        self.run_id = run_id
+        self.path = run_dir / "events.jsonl"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        # Continue numbering if the file already exists (e.g. reopening a run after a crash).
+        # A half-written last line from a crash is M2's problem; here we just count lines.
+        self._next_seq = len(self.path.read_text().splitlines()) + 1 if self.path.exists() else 1
+
+    def append(self, event: Event) -> Event:
+        """Number the event, write it as one line, and make sure it reached the disk."""
+        if event.run_id != self.run_id:
+            raise ValueError(f"event for run {event.run_id!r} appended to log of run {self.run_id!r}")
+
+        numbered = event.model_copy(update={"seq": self._next_seq})
+        with self.path.open("a") as f:
+            f.write(numbered.model_dump_json() + "\n")
+            f.flush()
+            os.fsync(f.fileno())  # don't return until the OS has written it: a crash can't lose an appended event
+        self._next_seq += 1
+        return numbered
+
+    def read(self) -> list[Event]:
+        """Every event in the log, in the order it was written."""
+        if not self.path.exists():
+            return []
+        return [parse_event(line) for line in self.path.read_text().splitlines() if line.strip()]
