@@ -125,3 +125,44 @@ Every engineering decision for the Research Agent Teams harness, newest at the b
 **Consequences:** The worst case per task is 3 attempts × (30 turns or 5 minutes), then the task stops with a reason and asks the user. A per-task override can be added later if a real case needs it (YAGNI for now). The attempt record must store which limit ended an attempt.
 
 **Defense:** "Two nested bounds. Inside an attempt, 30 turns or 5 minutes. Across attempts, 3 per task. Each one ends with a recorded reason, so no task can loop forever, and a task that needs more is a signal to fix the brief or the expert, not to raise the limit."
+
+## D-005: The run record is an append-only event log
+- **Date:** 2026-12-08
+- **Milestone:** M1 (foundation for M2 and M6)
+- **Requirements:** A4, A7, E
+- **Status:** Accepted
+
+**Question:** What does the record of a run store, and how is it saved?
+
+**Options considered:**
+- (a) One JSON snapshot per run, rewritten on every change (pros: simplest, readable directly / cons: keeps only the latest state, and a crash mid-write can damage it)
+- (b) An append-only event log per run (`runs/<run_id>/events.jsonl`), with state rebuilt by replaying it (pros: full history, nothing overwritten, a crash loses at most the last line, events double as the M6 stream and as M2's crash evidence / cons: more code up front, for writing events and replaying them)
+- (c) SQLite (pros: queries and transactions / cons: not readable during a demo, schema design needed early)
+
+**Decision:** (b). Each run writes an append-only `events.jsonl` covering runs, tasks, attempts, and the steps the experts execute within an attempt. Each step is its own event: every model turn, and every tool call with its name, input, result (truncated if large), error flag and duration, so you can see exactly what the expert did on each turn, not just how many turns it used. A replay function rebuilds the run → task → attempt state, and a small command prints it in readable form. Each attempt's replayed state includes at least: expert, full brief, injected faults, `ended_by` (`submitted` / `turn_limit` / `timeout` / `error`), turns used, elapsed time, output reference, and the audit (verdict, evidence, feedback). Each task has a final accept or stop reason. Record shapes are Pydantic models (D-001).
+
+**Rationale:** "An append-only event log is exactly what describes this behavior: a log registering all of the executed runs, tasks, attempts, and steps executed by the agent and the expert agents. It's the cleanest and most traceable approach." On the record's fields: "Everything looks good. I can't think of anything that's missing right now, but that could change." On steps: "We should also include what tools were executed for each attempt… how each turn looks."
+
+**Consequences:** Events are never edited or deleted. State is always derived from them, so a bug in replay shows up as wrong state, never as lost history. Recording steps inside attempts gives each expert its log trail (A4) from the start. The field list can grow as milestones need it. More code in M1 than a snapshot would need.
+
+**Defense:** "Every decision the harness makes is an event that's never overwritten. The current state is a replay of that log, so 'why did this happen?' is always answerable from the record, even after a crash."
+
+## D-006: M1 agents: orchestrator, implementer, auditor
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A3, A5
+- **Status:** Accepted
+
+**Question:** Which agents exist in M1?
+
+**Options considered:**
+- The minimum needed for the loop: orchestrator, one implementer, auditor
+- The full expert set now
+
+**Decision:** M1 has only the orchestrator, one implementer expert, and the auditor. The remaining experts (≥3 in total, A3) come in M3.
+
+**Rationale:** The owner agreed that M1 only needs these three: M1 proves the delegate → audit → retry loop, which needs exactly one expert to delegate to and one auditor to judge it.
+
+**Consequences:** The orchestrator must not assume a single expert. Delegation takes the expert role as a parameter, so M3 adds experts without rewriting the loop.
+
+**Defense:** "M1 proves the loop with the smallest cast; the expert roster is a separate decision made in M3."
