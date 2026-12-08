@@ -56,6 +56,9 @@ Rules:
 - Write one pytest file in your workspace, named test_<something>.py.
 - Write at least one test per criterion. Every test name must start with test_<criterion id>_,
   for example test_C2_paid_includes_legacy_P. A test covers exactly one criterion.
+- A test must depend only on its own criterion: choose inputs that no other criterion affects.
+  For example, a sorting test must not use a status whose matching rule is another criterion,
+  or a code that breaks that other criterion would also fail the sorting test.
 - Import the code under test exactly as the interface says; it will sit next to your test file
   when the tests run, together with the same input files you have in your workspace.
 - Read the input files to compute exact expected values. Assert exact results, not just types or lengths.

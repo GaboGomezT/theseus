@@ -47,10 +47,10 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 - Defend: "Which parts of the orchestration did you write, and which did a library do?"
 
 ### M1 Minimal working version with failure and recovery · A3, A5, A7 · [E]
-- [ ] Orchestrator delegates a small task to ≥1 expert, and the auditor reviews its work
-- [ ] Attempt 1 is rejected and attempt 2 is accepted
-- [ ] A second run hits the retry budget and stops with a reason
-- [ ] The persisted run record shows: the expert's brief, the auditor's evidence, the feedback injected into the retry, and the accept/stop reason
+- [x] Orchestrator delegates a small task to ≥1 expert, and the auditor reviews its work
+- [x] Attempt 1 is rejected and attempt 2 is accepted
+- [x] A second run hits the retry budget and stops with a reason
+- [x] The persisted run record shows: the expert's brief, the auditor's evidence, the feedback injected into the retry, and the accept/stop reason
 - Defend: "What ends the retry loop, and how does the orchestrator decide between accept, retry and stop?"
 
 ### M2 Observability, exceptions, crash recovery · A4, A7

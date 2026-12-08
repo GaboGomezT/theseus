@@ -539,3 +539,26 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** Run 1's success can only come from feedback. Run 2's stop is explained by the record (the per-attempt failing criteria and the implementer's own explanation), and a person sees the pattern. Detecting it automatically comes with the LLM auditor.
 
 **Defense:** "Accept, retry and stop are written rules over recorded events: an audit verdict or an attempt ending decides the next step, three attempts is the ceiling, and a stop always says why and what the user should do next."
+
+## D-024: A test may depend only on its own criterion (prompt rule now, audit rule with the LLM auditor)
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A5, E
+- **Status:** Accepted
+
+**Question:** In the first real run 1, the test writer wrote `test_C4_paid_sorted_by_id_ascending`. It checks sorting (C4) using `"paid"`, so it also depends on C2. When the implementation missed C2, the audit also reported C4 as failed, so **the feedback blamed a criterion that was actually met**. How should this be handled?
+
+**Options considered:**
+- (a) Loosen the scenario expectation to "attempt 1 failed on at least C2"
+- (b) Address the cause: a test-writer rule plus an audit check
+- (c) Keep it as a documented limitation
+
+**Decision:** (b), in two parts:
+- The test writer's prompt now requires that **each test depend only on its own criterion** (inputs that no other criterion affects).
+- The auditor gets a matching rule **when it gets its LLM part** (D-013). It can't be checked deterministically. A TODO in `audit_test_suite` marks where it goes.
+
+**Rationale:** "The test writer only writes tests for a single criterion and doesn't mix multiple in it, and this rule should also be in the audit check… we would need the LLM auditor. Only add the rule in the test writer and add a note for this rule in the auditor, so when we add an LLM to it, we verify this rule as well."
+
+**Consequences:** Until the LLM auditor exists, the rule is a request to the model, not a verified guarantee, so coupled tests can still slip through and mislead the feedback. The scenario expectation stays strict (`["C2"]`), so it will flag it if it happens again.
+
+**Defense:** "Feedback is only as precise as the tests behind it. We found a coupled test in a real run, fixed the cause at the source, and the verification of that rule is planned for the LLM auditor."

@@ -174,6 +174,10 @@ def audit_test_suite(
     if not missing:
         evidence.append(f"OK TS3: every criterion has a test ({', '.join(ids)})")
 
+    # TODO(D-024, D-013): when the auditor gets its LLM part, add a rule that each test depends only
+    # on its own criterion (e.g. a C4 sorting test must not use inputs that C2 changes). Not checkable
+    # deterministically; the test writer's prompt asks for it, but nothing verifies it yet.
+
     # ---- TS4: every test fails against the stub
     criterion_of = {t.name: t.criterion for t in tests}
     useless = [o for o in run.outcomes if o.outcome != "failed"]

@@ -62,3 +62,7 @@ def test_feedback_is_included_only_on_a_retry(expert):
     assert "audit" not in expert.build_brief("goal", CRITERIA).lower()
     retry = expert.build_brief("goal", CRITERIA, feedback="- C2 failed")
     assert "- C2 failed" in retry
+
+
+def test_test_writer_prompt_requires_each_test_to_depend_only_on_its_criterion():
+    assert "depend only on its own criterion" in TEST_WRITER.config.system_prompt  # D-024
