@@ -1,0 +1,14 @@
+[
+  {"id": 7,  "customer_id": 103, "status": "shipped",  "total_cents": 4599,  "created_at": "2026-03-14T10:22:00Z"},
+  {"id": 2,  "customer_id": 101, "status": "paid",     "total_cents": 1250,  "created_at": "2025-11-02T08:15:00Z"},
+  {"id": 11, "customer_id": 104, "status": "pending",  "total_cents": 8900,  "created_at": "2026-05-01T17:40:00Z"},
+  {"id": 4,  "customer_id": 102, "status": "P",        "total_cents": 300,   "created_at": "2019-06-21T12:00:00Z"},
+  {"id": 1,  "customer_id": 101, "status": "paid",     "total_cents": 7800,  "created_at": "2025-10-30T09:05:00Z"},
+  {"id": 12, "customer_id": 105, "status": "refunded", "total_cents": 2200,  "created_at": "2026-05-03T11:11:00Z"},
+  {"id": 9,  "customer_id": 103, "status": "P",        "total_cents": 15000, "created_at": "2018-01-09T16:30:00Z"},
+  {"id": 5,  "customer_id": 102, "status": "pending",  "total_cents": 640,   "created_at": "2026-01-19T13:45:00Z"},
+  {"id": 10, "customer_id": 104, "status": "paid",     "total_cents": 999,   "created_at": "2026-04-22T07:55:00Z"},
+  {"id": 3,  "customer_id": 105, "status": "shipped",  "total_cents": 3100,  "created_at": "2025-12-12T19:20:00Z"},
+  {"id": 8,  "customer_id": 101, "status": "refunded", "total_cents": 450,   "created_at": "2026-02-28T14:00:00Z"},
+  {"id": 6,  "customer_id": 103, "status": "shipped",  "total_cents": 5200,  "created_at": "2026-02-07T10:10:00Z"}
+]
