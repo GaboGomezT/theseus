@@ -159,19 +159,20 @@ class Orchestrator:
                           reason=f"accepted on attempt {n}/{self.max_attempts}")
                 return True
             feedback = audit.feedback
-            history.append(f"attempt {n}: rejected on {', '.join(audit.failed_criteria) or 'structure'}")
+            line = f"attempt {n}: rejected on {', '.join(audit.failed_criteria) or 'structure'}"
 
-            # D-025 (B): stop early when the expert reports a conflict and the audit confirms it,
-            # i.e. every failing criterion is one the expert declared. A bare claim isn't enough.
-            failed = set(audit.failed_criteria)
-            if declared and failed and failed <= set(declared):
-                self.emit(ev.TaskStopped, task_id=t.task_id,
-                          reason=(f"expert reports conflicting criteria {', '.join(declared)}, confirmed by the audit "
-                                  f"(failed: {', '.join(sorted(failed))}) on attempt {n}/{self.max_attempts}. "
-                                  f"Expert's note: {last_summary}"),
-                          next_action=(f"Resolve the conflict between {', '.join(declared)}: decide which one applies, "
-                                       f"change the criteria, then re-run."))
-                return False
+            # D-026: an expert's conflict claim stops the task early only when the audits prove it.
+            if declared:
+                proof = self.conflict_proof(t.task_id, declared, known)
+                if proof:
+                    self.emit(ev.TaskStopped, task_id=t.task_id,
+                              reason=(f"conflict between {', '.join(declared)} proven by the audits on attempt "
+                                      f"{n}/{self.max_attempts}: {proof}. Expert's note: {last_summary}"),
+                              next_action=(f"Resolve the conflict between {', '.join(declared)}: decide which one "
+                                           f"applies, change the criteria, then re-run."))
+                    return False
+                line += f" (expert reports a {'/'.join(declared)} conflict, not confirmed by the audits)"
+            history.append(line)
 
         self.stop(t, history, last_summary)
         return False
@@ -198,6 +199,32 @@ class Orchestrator:
         self.emit(ev.AuditCompleted, task_id=t.task_id, attempt=n, verdict=audit.verdict,
                   evidence=audit.evidence, failed_criteria=audit.failed_criteria, feedback=audit.feedback)
         return audit
+
+    def conflict_proof(self, task_id: str, declared: list[str], known: set[str]) -> str | None:
+        """D-026: is there audit evidence that the declared criteria conflict?
+
+        A conflict means each criterion can be met on its own but never together. A single attempt
+        where one passes and the other fails looks exactly like a bug, so the evidence must span
+        attempts: every declared criterion has passed in some audited attempt and failed in
+        another, no audited attempt met all of them, and the latest failures are all declared.
+        Returns the evidence as text, or None if the conflict isn't proven.
+        """
+        audits = [a.audit for a in ev.replay(self.log.read()).tasks[task_id].attempts if a.audit]
+        failed_per_attempt = [set(a.failed_criteria) for a in audits]
+        claim = set(declared)
+        if not failed_per_attempt or not failed_per_attempt[-1] or not failed_per_attempt[-1] <= claim:
+            return None
+        for c in claim:
+            passed_somewhere = any(c not in failed for failed in failed_per_attempt)
+            failed_somewhere = any(c in failed for failed in failed_per_attempt)
+            if not (passed_somewhere and failed_somewhere):
+                return None
+        if any(not (claim & failed) for failed in failed_per_attempt):
+            return None  # some attempt met every declared criterion: they don't conflict
+        return "; ".join(
+            f"attempt {i} met {', '.join(sorted(claim - f)) or 'none'} but not {', '.join(sorted(claim & f))}"
+            for i, f in enumerate(failed_per_attempt, start=1)
+        )
 
     def corrupt_output(self, audit_dir: Path) -> None:
         """D-025 fault: the audited module always returns [], whatever the expert wrote."""

@@ -72,3 +72,9 @@ def test_implementer_can_declare_conflicting_criteria():
     schema = IMPLEMENTER.config.submit_definition["input_schema"]
     assert schema["properties"]["conflicting_criteria"]["type"] == "array"  # D-025
     assert "conflicting_criteria" in IMPLEMENTER.config.system_prompt
+
+
+def test_implementer_is_told_how_a_conflict_gets_proven():
+    prompt = IMPLEMENTER.config.system_prompt
+    assert "meet the criterion the feedback names" in prompt  # D-026: saves an attempt
+    assert "Resubmitting unchanged code proves nothing" in prompt

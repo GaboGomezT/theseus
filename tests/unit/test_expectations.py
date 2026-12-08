@@ -4,7 +4,7 @@ from harness.orchestrator import Orchestrator, Scenario
 from tests.scenarios.expectations import check
 from tests.scenarios.filter_orders import scenario as filter_orders
 from tests.unit.fakes import FakeClient, reply, tool_use
-from tests.unit.test_orchestrator import C5_TEST, CORRECT, MISSES_C2, SUITE, write_and_submit
+from tests.unit.test_orchestrator import C5_TEST, CORRECT, MISSES_C2, RAISES, SUITE, submit, write_and_submit
 
 EXPECTED = {v: filter_orders.VARIANTS[v]["expected"] for v in filter_orders.VARIANTS}
 
@@ -27,8 +27,12 @@ def test_run1_accepted_at_once_is_flagged_the_fault_did_not_show(tmp_path):
 
 
 def test_impossible_as_designed_matches_its_expectation(tmp_path):
-    script = write_and_submit("test_orders.py", SUITE + C5_TEST) + write_and_submit(
-        "filter_orders.py", CORRECT, summary="C3 and C5 contradict", conflicting_criteria=["C3", "C5"])
+    script = write_and_submit("test_orders.py", SUITE + C5_TEST) + [
+        reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": "", "new_str": CORRECT})),
+        submit(["filter_orders.py"], "C3 and C5 contradict", ["C3", "C5"]),
+        reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": CORRECT, "new_str": RAISES})),
+        submit(["filter_orders.py"], "C3 and C5 contradict", ["C3", "C5"]),
+    ]
     assert check(fake_run(tmp_path, "impossible", script), EXPECTED["impossible"]) == []
 
 
@@ -36,7 +40,7 @@ def test_impossible_without_a_declared_conflict_is_flagged(tmp_path):
     script = write_and_submit("test_orders.py", SUITE + C5_TEST) + write_and_submit("filter_orders.py", CORRECT, summary="")
     script += [reply(tool_use("submit", {"files": ["filter_orders.py"], "summary": ""}))] * 2
     problems = check(fake_run(tmp_path, "impossible", script), EXPECTED["impossible"])
-    assert "implementer used 3 attempts, expected 1" in problems
+    assert "implementer used 3 attempts, expected 2" in problems
     assert "implementer's next action doesn't mention C3" in problems
 
 

@@ -567,7 +567,7 @@ main.py            # CLI: start a run, print a run's record
 - **Date:** 2026-12-08
 - **Milestone:** M1
 - **Requirements:** A5, A7, E
-- **Status:** Accepted
+- **Status:** Partially superseded by D-026 (a conflict is proven by audits across attempts, not by one audit)
 
 **Question:** In the first real run 2, the implementer said on attempt 1 that C3 and C5 contradict, but the orchestrator only looks at audit verdicts, so it spent two more attempts on resubmissions that couldn't change anything. And the stop's `next_action` named only C5, the criterion that failed. What should change, and how is the retry limit still demonstrated?
 
@@ -587,3 +587,25 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** An expert's report that it's blocked is now acted on, but only with the audit's agreement. This is the first concrete form of the D-017 note on experts asking for user input. The retry limit is demonstrated by a staged fault, which must be presented as such. F2b (rejected for run 1 in D-002) is now used where it fits.
 
 **Defense:** "The harness listens to an expert that says it's blocked, but only believes it when the audit's evidence agrees. A conflict stops the task in one attempt and names both criteria. The retry limit is what ends a loop nobody can fix, which we show by breaking every submission on purpose."
+
+## D-026: A conflict must be proven by the audits across attempts, not confirmed by one
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A5, A7, E
+- **Status:** Accepted
+
+**Question:** An evaluator showed that D-025's rule stops a solvable task. The implementer omitted `P`, claimed C1 and C2 conflict, the audit failed only C2, and because C2 was in the claim (`failed ⊆ declared`), the task stopped on attempt 1. What should count as evidence of a conflict?
+
+**Options considered:**
+- Keep `failed ⊆ declared` (wrong: one criterion failing while another passes is also exactly what a bug looks like)
+- Never stop early on a claim; always run to the limit (safe, but wastes attempts on real conflicts)
+- Require proof across attempts: each declared criterion met in one attempt and failed in another, never all met together
+- Let the LLM auditor judge whether criteria contradict as written (could stop legitimately on attempt 1; belongs with D-013)
+
+**Decision:** Proof across attempts. After a rejection, the task stops early only if (1) the latest failures are all declared criteria, (2) every declared criterion has passed in some audited attempt and failed in another, and (3) no audited attempt met all of them. The stop reason quotes the evidence ("attempt 1 met C3 but not C5; attempt 2 met C5 but not C3"). An unproven claim doesn't stop anything: the retry gets the normal audit feedback, and the claim stays on record (the `submit` call, and the attempt's line in any later stop reason, marked "not confirmed by the audits"). The implementer's prompt explains how a conflict gets proven: on a retry, meet the criterion the feedback names even if that breaks the other one, because resubmitting unchanged code proves nothing. This saves an attempt when a conflict is real.
+
+**Rationale:** "I think here we need to find a better way to confirm whether there are conflicting criteria." On the prompt: "We should add this into the implementer's prompt just so we can save a step when we can."
+
+**Consequences:** A solvable task can no longer be stopped by a wrong claim. A real conflict stops on attempt 2 at the earliest, or at the limit if the expert never tries the other side. The `impossible` variant now expects 2 attempts. A conflict on attempt 1 can only be judged by the LLM auditor later.
+
+**Defense:** "One audit can't tell a bug from a conflict, since both look like one criterion passing and one failing. Only a conflict makes the failure move when you fix it, so we stop early only when the audits show that, and we say so with the attempts as evidence."
