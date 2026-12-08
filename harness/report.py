@@ -1,0 +1,95 @@
+"""Readable view of a run's record (D-005).
+
+Replays a run's events.jsonl and prints run → tasks → attempts, so anyone can
+answer "why was this re-run, and what changed?" from the record alone.
+
+    uv run python -m harness.report runs/<run_id>            # summary of each attempt's steps
+    uv run python -m harness.report runs/<run_id> --steps    # every model turn and tool call
+"""
+
+import sys
+from collections import Counter
+from pathlib import Path
+
+from harness.events import AttemptState, EventLog, ModelTurn, RunState, TaskState, replay
+
+
+def _indent(text: str, prefix: str) -> str:
+    return "\n".join(prefix + line for line in text.splitlines()) or prefix
+
+
+def render_attempt(a: AttemptState, max_attempts: int, show_steps: bool) -> list[str]:
+    ended = a.ended_by or "running"
+    lines = [f"  Attempt {a.n}/{max_attempts} · {a.expert} · {ended} · {a.turns_used} turns · {a.elapsed_s:.1f}s"]
+
+    for f in a.faults:
+        lines.append(f"    ⚠ FAULT INJECTED: {f.fault}: {f.detail}")
+
+    lines.append("    Brief:")
+    lines.append(_indent(a.brief, "      | "))
+
+    if show_steps:
+        for s in a.steps:
+            if isinstance(s, ModelTurn):
+                text = s.text.strip().replace("\n", " ")
+                lines.append(f"    [turn {s.turn}] model ({s.stop_reason}, {s.duration_s:.1f}s): {text[:120]}")
+            else:
+                flag = " ERROR" if s.is_error else ""
+                lines.append(f"    [turn {s.turn}] tool {s.tool}{flag} ({s.duration_s:.2f}s): {s.result[:120]!r}")
+    else:
+        turns = sum(isinstance(s, ModelTurn) for s in a.steps)
+        tools = Counter(s.tool for s in a.steps if not isinstance(s, ModelTurn))
+        used = ", ".join(f"{name}×{n}" for name, n in tools.items()) or "none"
+        lines.append(f"    Steps: {turns} model turn{'' if turns == 1 else 's'}; tools: {used}")
+
+    if a.tests:
+        covered = sorted({t.criterion for t in a.tests.tests})
+        lines.append(f"    Tests written: {len(a.tests.tests)} in {', '.join(a.tests.files)} · covers {', '.join(covered)}")
+
+    if a.error:
+        lines.append(f"    Error: {a.error}")
+
+    if a.audit:
+        failed = f" · failed: {', '.join(a.audit.failed_criteria)}" if a.audit.failed_criteria else ""
+        lines.append(f"    Audit: {a.audit.verdict.upper()}{failed}")
+        for item in a.audit.evidence:
+            lines.append(f"      evidence: {item}")
+        if a.audit.feedback:
+            lines.append("      feedback sent to retry:")
+            lines.append(_indent(a.audit.feedback, "        | "))
+    return lines
+
+
+def render_task(t: TaskState, max_attempts: int, show_steps: bool) -> list[str]:
+    after = f" · after {', '.join(t.depends_on)}" if t.depends_on else ""
+    outcome = f": {t.final_reason}" if t.final_reason else ""
+    lines = [f"{t.task_id} · {t.expert}{after} · {t.status.upper()}{outcome}"]
+    if t.next_action:
+        lines.append(f"  NEXT ACTION: {t.next_action}")
+    lines.append(f"  Goal: {t.goal}")
+    for c in t.criteria:
+        lines.append(f"  {c.id}: {c.text}")
+    for a in t.attempts:
+        lines.append("")
+        lines.extend(render_attempt(a, max_attempts, show_steps))
+    return lines
+
+
+def render_run(run: RunState, show_steps: bool = False) -> str:
+    outcome = f": {run.reason}" if run.reason else ""
+    lines = [
+        f"Run {run.run_id} · {run.scenario} · {run.status.upper()}{outcome}",
+        f"Limits: {run.max_attempts} attempts/task · {run.max_turns} turns/attempt · {run.timeout_s:.0f}s/attempt",
+        f"Faults enabled: {', '.join(run.faults) or 'none'}",
+    ]
+    for t in run.tasks.values():
+        lines.append("")
+        lines.append("─" * 72)
+        lines.extend(render_task(t, run.max_attempts, show_steps))
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    run_dir = Path(sys.argv[1])
+    log = EventLog(run_dir, run_id=run_dir.name)
+    print(render_run(replay(log.read()), show_steps="--steps" in sys.argv))
