@@ -98,21 +98,26 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 ## Commands
 
 ```bash
-uv sync                               # install deps (Python >= 3.14, anthropic SDK)
-uv run main.py                        # start the interactive agent (needs ANTHROPIC_API_KEY)
-uv run --env-file .env main.py        # outside VS Code: load the key from .env
-uv run pytest                         # unit tests (tests/unit/, fake model, no API key needed)
-uv run python -m harness.report runs/<run_id>   # readable record of a run
+uv sync                                                    # install deps (Python >= 3.14)
+uv run pytest                                              # unit tests (tests/unit/, fake model, no API key needed)
+uv run --env-file .env main.py run filter_orders retry     # run a scenario variant against the real model
+uv run --env-file .env main.py run filter_orders impossible
+uv run main.py show runs/<run_id> [--steps]                # readable record of a finished run
+uv run --env-file .env pytest tests/scenarios -v           # scenario (behaviour) tests: real model, costs API calls
 ```
 
 VS Code injects `.env` into its terminals automatically (`python.terminal.useEnvFile` in `.vscode/settings.json`); the code itself doesn't load `.env`. No linters are set up yet.
 
-## Current architecture (`main.py`)
+## Current architecture (M1)
 
-A single hand-written agent, the starting point for the harness:
+The decisions behind each part are in `DECISIONS.md` (IDs in brackets).
 
-- **Tools come in two parts:** a JSON-schema definition sent to the model (`*_DEFINITION`, collected in `TOOLS`) and a Python function (registered by name in `TOOL_FUNCTIONS`). Adding a tool means adding to both; the loop doesn't change.
-- **The agent loop** (`main()`): it keeps the full `conversation` list and resends it every turn, because the API is stateless. Whenever a response contains `tool_use` blocks, it runs them through `execute_tool()`, appends the `tool_result`s as a `user` turn, and calls the model again without prompting the human (`read_user_input` flag). Tool exceptions become `is_error` results, so the model sees them and can recover.
-- **The guardrail lives in code, not the prompt:** `is_blocked()`/`check_allowed()` deny `.env*` files (resolved through `realpath`) in `read_file`, `list_files` and `edit_file`.
-- **`run_command`** asks for y/N approval through `input()` inside the tool. That is a second interaction path that bypasses any orchestrator; the plan (M6) requires routing approvals through the single streaming entry point. Tool functions take a parameter named `input`, which shadows the builtin, so the builtin is aliased as `input_fn`.
-- The model is `claude-sonnet-5-5`, which the owner chose on purpose; keep it.
+- `harness/events.py`: the event vocabulary, the append-only `EventLog` (`runs/<run_id>/events.jsonl`), and `replay`, which rebuilds run → task → attempt state from events [D-005].
+- `harness/tools.py`: each expert's `Toolbox`, confined to its own folder (realpath checks, `.env` denied); `run_python` runs without secrets [D-014, D-016].
+- `harness/agent_loop.py`: one attempt, the model ↔ tools loop; ends on `submit`, 30 turns, 5 minutes or an error; plain-text replies are nudged; every turn and tool call is logged [D-004, D-017, D-021].
+- `harness/experts.py`: the test writer and the implementer as data (prompt, tools, strict `submit`, brief builder) [D-007, D-019].
+- `harness/auditor.py`: deterministic audits in fresh copies with pytest: test suites (TS1–TS4, raising stub) and implementations (IM1–IM3, hidden tests, criteria-only feedback) [D-011, D-022].
+- `harness/orchestrator.py`: the fixed M1 plan (T1 tests → T2 implementation), the attempt loop, the fault, and the accept / retry / stop rules [D-012, D-023].
+- `harness/report.py`: the readable record of a run.
+- `main.py`: the CLI. `tests/scenarios/`: scenarios with expected outcomes, plus the checker [D-018].
+- The model is `claude-sonnet-5-5`, which the owner chose on purpose; keep it. It doesn't support forced tool use [D-021].
