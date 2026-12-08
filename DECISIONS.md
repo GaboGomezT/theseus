@@ -378,3 +378,25 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** Input files (e.g. `orders.json`) are copied into each expert's root when its task starts. Known gap: `run_python` executes real Python, which can open files outside the root. Path checks only cover the file tools. Accepted for M1, because every `run_python` call is logged; real isolation is M7.
 
 **Defense:** "Each expert has its own sandbox folder, enforced in code. The implementer never sees the tests because they don't exist in its world, and the auditor can read both but edit neither."
+
+## D-017: Experts finish by calling `submit`; tool use can be forced per expert
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A7, A4
+- **Status:** Accepted
+
+**Question:** How does an expert signal it has finished an attempt, and what if it stops without doing so?
+
+**Options considered:**
+- (a) It stops calling tools (as in the original `main.py`) (pros: nothing to add / cons: "done", "gave up" and "has a question" all look the same, and nothing structured is handed in)
+- (b) An explicit `submit` tool with a fixed shape per expert. If the model stops without submitting: (i) nudge it (costs a turn), (ii) fail the attempt (`no_submission`), or (iii) force a tool call on every turn (`tool_choice: "any"`) so plain-text stops can't happen
+
+**Decision:** (b) + (iii). An attempt is `submitted` only when the expert calls `submit`, and the submission's input is the structured hand-in (for the test writer: its files and each test's criterion, feeding `tests_written` and D-009). Forcing tool use is a **per-expert setting**: on for the test writer and the implementer. Future experts whose job is text (planning, research, writing) may run without it, and how they finish is decided when they're designed (M3).
+
+**Rationale:** "I like the third option… at least for the implementer, I think it would work, but maybe for more of a planning, research, redaction agent, we would want purely text responses with no tools. So yes to this, but only to select agents."
+
+**Consequences:** With forced tool use, a model that wants to give up or object has to say so through `submit`, so its explanation lands in the record (useful for run 2's stop reason). The auditor must verify the submission's claims (e.g. that the listed tests exist), not trust them.
+
+**Future note (owner):** Some experts (e.g. a researcher or PRD writer) will need a back-and-forth with the user. That needs another attempt state besides `submit`: the expert **asks for input**, the question goes up to the orchestrator, the orchestrator (the only direct contact with the user) asks the user, and the answer goes back down to the expert that asked. Not needed for the implementer, which works from a concrete plan. Belongs with M3/M6.
+
+**Defense:** "Done is an explicit act with a structured hand-in, and for task experts the model can't drift into plain-text replies, so every attempt ends in a recorded state."
