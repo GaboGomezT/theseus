@@ -514,3 +514,28 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** Audits are reproducible and stay on disk as judged. Test code is executed (it's real Python), so it runs in a subprocess without secrets. Real isolation is M7. The `tests_written` event is built from the tests pytest actually collected.
 
 **Defense:** "A suite is accepted only if every criterion has a correctly tagged test and every test fails against a function that does nothing, so each test proves something before any implementation exists."
+
+## D-023: The orchestrator's accept / retry / stop rules
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A7, E
+- **Status:** Accepted
+
+**Question:** What exactly does the orchestrator do after each attempt (D-012)? Four parts: does a dropped criterion come back on retries; how each attempt ending is handled; what a stop says; what happens to tasks that depend on a stopped task.
+
+**Options considered:**
+- Dropped criterion on retries: (a) the full criteria come back with the feedback (attempt 2 might succeed because C2 is back in the list, not because of the feedback), or (b) it stays dropped on every brief and only the audit feedback carries it
+- Contradiction detection in M1: automatic (e.g. criteria failing in alternation), or left to the record and to the auditor's deferred LLM part (D-013)
+- Dependent tasks: don't start them, or run them without an audit
+
+**Decision:**
+1. **(b):** a `drop-criterion` fault removes the criterion from **every** implementer brief, logged as `fault_injected` on each attempt. The only way it can reach the implementer is the audit feedback, so success after a rejection proves the feedback caused it.
+2. **Endings:** audit accept → task accepted. Audit reject → retry with the audit's feedback. `turn_limit`, `timeout` or `error` → retry with a note saying how the previous attempt ended (all count against the 3, with no audit, D-004). Deciding which errors shouldn't use up an attempt is M2's job. After 3 attempts without acceptance, the task is stopped.
+3. **A stop records** its reason (`3/3 attempts rejected`, the failing criteria per attempt, the implementer's last `summary`) and a `next_action` asking the user to review the criteria involved. No automatic contradiction detection in M1.
+4. **A task whose dependency stopped never starts**, and the run ends `stopped` saying which task stopped and which didn't start.
+
+**Rationale:** The owner agreed with the recommendations.
+
+**Consequences:** Run 1's success can only come from feedback. Run 2's stop is explained by the record (the per-attempt failing criteria and the implementer's own explanation), and a person sees the pattern. Detecting it automatically comes with the LLM auditor.
+
+**Defense:** "Accept, retry and stop are written rules over recorded events: an audit verdict or an attempt ending decides the next step, three attempts is the ceiling, and a stop always says why and what the user should do next."

@@ -1,43 +1,14 @@
 """One expert attempt (D-004, D-017, D-021), driven by a fake model: no API calls."""
 
-from types import SimpleNamespace as NS
-
 import anthropic
 import pytest
 
 from harness.agent_loop import AttemptContext, ExpertConfig, Limits, run_attempt
 from harness.events import EventLog
 from harness.tools import Toolbox
+from tests.unit.fakes import FakeClient, reply, text_reply, tool_use
 
 SUBMIT = {"name": "submit", "description": "hand in", "input_schema": {"type": "object"}}
-
-
-def tool_use(name, input, id="tu"):
-    return NS(type="tool_use", name=name, input=input, id=id)
-
-
-def reply(*blocks):
-    return NS(content=list(blocks), stop_reason="tool_use", usage=NS(input_tokens=10, output_tokens=5))
-
-
-class FakeClient:
-    """Plays back scripted replies (or raises scripted exceptions) and records each request."""
-
-    def __init__(self, script):
-        self.script = iter(script)
-        self.requests = []
-        self.messages = self
-
-    def with_options(self, **kwargs):
-        return self
-
-    def create(self, **kwargs):
-        # Snapshot: the loop keeps appending to the same conversation list after this call.
-        self.requests.append({**kwargs, "messages": list(kwargs["messages"])})
-        item = next(self.script)
-        if isinstance(item, Exception):
-            raise item
-        return item
 
 
 @pytest.fixture
@@ -114,10 +85,6 @@ def test_tool_errors_go_back_to_the_model_and_are_logged(attempt):
     assert "outside your workspace" in call.result
     sent_back = client.requests[1]["messages"][-1]["content"][0]
     assert sent_back["is_error"] is True
-
-
-def text_reply(text="I'm done"):
-    return NS(content=[NS(type="text", text=text)], stop_reason="end_turn", usage=NS(input_tokens=1, output_tokens=1))
 
 
 def test_tool_choice_is_auto_and_submit_is_offered(attempt):
