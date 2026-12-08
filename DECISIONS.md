@@ -80,3 +80,48 @@ Every engineering decision for the Research Agent Teams harness, newest at the b
 **Consequences:** We need a fault hook in the orchestrator that changes attempt 1's brief (the attempt record must show that the hook fired, so the demo is honest about it). We need a test-running auditor and a task definition with acceptance criteria. Run 2's stop has to say why it stopped and what happens next: a human has to resolve the contradiction, and that request goes through the orchestrator (M6). Still open: the size of the retry limit and who sets it; whether the M1 function is a slice of the final demo task.
 
 **Defense:** "The injection is staged, the detection isn't: the auditor doesn't know about the fault and catches it from test evidence alone. In run 1, attempt 2 differs because of the auditor's feedback. In run 2, the retry limit ends a loop no feedback can fix, and the run stops with a reason and hands the decision to the user."
+
+## D-003: Final demo task is an API over a mock database
+- **Date:** 2026-12-07
+- **Milestone:** M1 (affects M3–M5)
+- **Requirements:** A1, E
+- **Status:** Accepted
+
+**Question:** Which medium-size task does the harness build in the final demo? The M1 task is a slice of it.
+
+**Options considered:**
+- Mock DB API, e.g. orders/customers with query endpoints (pros: easy for the auditor to test, and the M4 scenario (an unexpected field name) and the M5 scenario (date filtering dropped from the spec) fit it as written / cons: less flashy)
+- MCP server for an Obsidian vault (pros: impressive / cons: needs a vault and the MCP protocol, harder to test live, and M4/M5 would need new scenarios)
+- Our own idea
+
+**Decision:** An API over a mock database. The M1 task is one query function of that API, with one requirement no one could guess (D-002).
+
+**Rationale:** The M1 function "should be a slice of the final demo task. That way we can work towards the final demo." The owner agreed with the mock DB API over the alternatives.
+
+**Consequences:** We need a mock dataset (it will later hide the M4 detail) and a test harness the auditor can run against the generated functions. Schema, storage format and API style are still open.
+
+**Defense:** "We picked a task where correctness is testable, so the auditor's verdicts are evidence, not opinion, and every milestone builds toward the same final demo."
+
+## D-004: Execution limits: attempts per task, turns and time per attempt
+- **Date:** 2026-12-07
+- **Milestone:** M1
+- **Requirements:** A7
+- **Status:** Accepted
+
+**Question:** What bounds the work on a task, so an expert can never loop forever?
+
+**Options considered:**
+- Attempt limit, set as a global constant, per run, or per task with a default
+- Attempt limit, applied as the same limit for each task (a) or as one budget shared by the whole run (b)
+- Inner limit (tool-use loop inside one attempt): max turns, a wall-clock timeout, a token/cost budget, or a combination
+
+**Decision:**
+- **One global limit, the same for each task:** `MAX_ATTEMPTS = 3`. No per-task overrides, and no shared run-wide budget.
+- **Inner limits per attempt:** **30 turns** (model calls) and **5 minutes** of wall-clock time.
+- An attempt that hits an inner limit ends as failed with the reason `turn_limit` or `timeout`, counts against the 3 attempts, and skips the audit.
+
+**Rationale:** "Maximum global attempts should be enough. I'm not sure why we would need maximum attempts per task. Wouldn't we just be better off improving how it deals with tasks so it shouldn't use too many attempts? If a task is using more than 5 or 10 attempts, it's not doing a good job." The concern is "it getting stuck in an infinite loop where it can't resolve something… so it doesn't spend too much time on a task." The inner limit covers the loop inside an attempt, which the attempt limit can't reach: "30 turns is enough for the inner limit, that and 5 minutes."
+
+**Consequences:** The worst case per task is 3 attempts × (30 turns or 5 minutes), then the task stops with a reason and asks the user. A per-task override can be added later if a real case needs it (YAGNI for now). The attempt record must store which limit ended an attempt.
+
+**Defense:** "Two nested bounds. Inside an attempt, 30 turns or 5 minutes. Across attempts, 3 per task. Each one ends with a recorded reason, so no task can loop forever, and a task that needs more is a signal to fix the brief or the expert, not to raise the limit."
