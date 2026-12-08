@@ -1,4 +1,4 @@
-"""One expert attempt (D-004, D-017), driven by a fake model: no API calls."""
+"""One expert attempt (D-004, D-017, D-021), driven by a fake model: no API calls."""
 
 from types import SimpleNamespace as NS
 
@@ -45,10 +45,10 @@ def attempt(tmp_path):
     """Run one attempt against a fake model; returns (result, events, client)."""
     (tmp_path / "workspace").mkdir()
 
-    def go(script, limits=Limits(), force_tool_use=True):
+    def go(script, limits=Limits()):
         client = FakeClient(script)
         log = EventLog(tmp_path / "run", "r1")
-        expert = ExpertConfig(system_prompt="sys", submit_definition=SUBMIT, force_tool_use=force_tool_use)
+        expert = ExpertConfig(system_prompt="sys", submit_definition=SUBMIT)
         toolbox = Toolbox(tmp_path / "workspace", ["edit_file", "run_python"])
         result = run_attempt(client, AttemptContext(log, "r1", "T2", 1), expert, toolbox, "the brief", limits)
         return result, log.read(), client
@@ -116,17 +116,27 @@ def test_tool_errors_go_back_to_the_model_and_are_logged(attempt):
     assert sent_back["is_error"] is True
 
 
-def test_tool_use_is_forced_and_submit_is_offered(attempt):
+def text_reply(text="I'm done"):
+    return NS(content=[NS(type="text", text=text)], stop_reason="end_turn", usage=NS(input_tokens=1, output_tokens=1))
+
+
+def test_tool_choice_is_auto_and_submit_is_offered(attempt):
     _, _, client = attempt([reply(tool_use("submit", {}))])
     request = client.requests[0]
-    assert request["tool_choice"] == {"type": "any"}
+    assert request["tool_choice"] == {"type": "auto"}  # "any" is rejected by the model (D-021)
     assert "submit" in [t["name"] for t in request["tools"]]
     assert request["messages"][0] == {"role": "user", "content": "the brief"}
 
 
-def test_plain_text_reply_without_forced_tools_is_an_error_for_now(attempt):
-    text_only = NS(content=[NS(type="text", text="I'm done")], stop_reason="end_turn",
-                   usage=NS(input_tokens=1, output_tokens=1))
-    result, _, _ = attempt([text_only], force_tool_use=False)
-    assert result.ended_by == "error"
-    assert "text-only experts aren't supported yet" in result.error
+def test_plain_text_reply_is_nudged_back_to_work_and_logged(attempt):
+    result, events, client = attempt([text_reply(), reply(tool_use("submit", {"files": []}))])
+    assert result.ended_by == "submitted"
+    assert result.turns_used == 2
+    assert [e.type for e in events] == ["model_turn", "nudge_sent", "model_turn", "tool_call"]
+    assert "call submit" in client.requests[1]["messages"][-1]["content"]
+
+
+def test_nudges_are_bounded_by_the_turn_limit(attempt):
+    result, events, _ = attempt([text_reply() for _ in range(10)], Limits(max_turns=4))
+    assert result.ended_by == "turn_limit"
+    assert sum(e.type == "nudge_sent" for e in events) == 4

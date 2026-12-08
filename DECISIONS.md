@@ -383,7 +383,7 @@ main.py            # CLI: start a run, print a run's record
 - **Date:** 2026-12-08
 - **Milestone:** M1
 - **Requirements:** A7, A4
-- **Status:** Accepted
+- **Status:** Partially superseded by D-021 (forced tool use isn't available on the chosen model)
 
 **Question:** How does an expert signal it has finished an attempt, and what if it stops without doing so?
 
@@ -424,3 +424,64 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** Scenario checks have to tolerate model variation (e.g. "accepted within the limit", not "accepted on attempt 2"). Running scenario tests costs API calls. The runner that executes a scenario and compares it with `expected` arrives with the orchestrator (chunk 11/12).
 
 **Defense:** "The demo you're watching is also our test suite: the scenario states what the harness must decide, and the harness's parts are unit-tested with a fake model, so they're checked on every change for free."
+
+## D-019: The auditor runs tests with pytest; each test name carries its criterion ID
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A5, A7
+- **Status:** Accepted
+
+**Question:** What runs the test writer's tests, and how does the auditor know which criterion each test covers (D-009, D-011)?
+
+**Options considered:**
+- Runner: pytest (standard, precise failure reports; becomes a runtime dependency) or our own mini-runner (no dependency, but a worse pytest, and not what's evaluated)
+- Tagging: (a) the criterion ID in the test name, e.g. `test_C2_paid_includes_legacy_P`; (b) a pytest marker `@pytest.mark.criterion("C2")`; (c) the test writer's claim in `submit`, which would need verifying against the file
+
+**Decision:** pytest + (a). The `tests_written` event is built from the tests pytest actually collects, never from the model's claims. The test writer's `submit` only lists its files. A test whose name has no valid criterion ID is a structural failure.
+
+**Rationale:** The owner chose pytest + (a).
+
+**Consequences:** pytest moves from a dev dependency to a runtime dependency. The test writer's prompt must require the naming pattern. Coverage can only be counted from tests that exist and are collected.
+
+**Defense:** "The link from test to criterion lives in the test itself, and the auditor only counts tests pytest really finds, so the coverage check can't be fooled by what the model says it wrote."
+
+## D-020: An expert's folder is kept between its attempts
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A7, E
+- **Status:** Accepted
+
+**Question:** Does a retry start from the previous attempt's files, or from an empty folder?
+
+**Options considered:**
+- Keep the folder (pros: the retry is a fix, which is realistic and cheap, and matches "feedback leads to the fix" (D-002) / cons: a messy earlier attempt carries over)
+- A fresh folder per attempt (pros: independent, clean attempts / cons: every retry rewrites from scratch, which is slower and risks new mistakes)
+
+**Decision:** Keep the folder. The retry brief tells the expert its previous work is still there.
+
+**Rationale:** The owner agreed with keeping the workspace between attempts.
+
+**Consequences:** The event log is what keeps each attempt's history (every edit is a logged step). The files on disk show only the latest state. The auditor judges a copy of the files taken at submission (chunk 10), so later attempts can't change what an earlier audit saw.
+
+**Defense:** "A retry is a fix of the previous attempt, guided by the audit's feedback, the way a developer handles a failed review."
+
+## D-021: No forced tool use on this model: nudge plain-text replies, strict `submit`
+- **Date:** 2026-12-08
+- **Milestone:** M1
+- **Requirements:** A4, A7
+- **Status:** Accepted
+
+**Question:** The first real API call showed that `claude-sonnet-5-5` rejects forced tool use (`tool_choice` `any`/`tool` returns a 400), so D-017's option (iii) is impossible. What happens when the model replies without calling a tool?
+
+**Options considered:**
+- (i) Nudge: reply "you haven't called submit; continue or submit" (enforced in code, bounded by the 30-turn limit, logged)
+- (ii) Fail the attempt as `no_submission` (strict, but costs an attempt for a narrated "I'm done")
+- (iii') Switch to an older model that supports forced tool use (rejected: the model choice is the owner's, and deliberate)
+
+**Decision:** (i), with `tool_choice: "auto"`, the prompt telling the expert to finish by calling `submit`, and `submit` marked `strict: true` so a submission always matches its schema. Every nudge is logged as a `nudge_sent` step event. The per-expert `force_tool_use` setting is removed. The rest of D-017 stands: `submit` ends an attempt, and the future "ask for input" state.
+
+**Rationale:** The owner went with the recommendation, which is also the pattern the API reference recommends for this model.
+
+**Consequences:** A plain-text reply can no longer be ruled out, but it's always caught, bounded by the turn limit, and visible in the record. Text-only experts (M3) will need their own finishing rule.
+
+**Defense:** "The model can't be forced to submit, so the harness catches every reply without a tool call and sends it back, at most 30 turns, all logged, and the hand-in is schema-checked by the API."

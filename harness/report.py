@@ -11,7 +11,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from harness.events import AttemptState, EventLog, ModelTurn, RunState, TaskState, replay
+from harness.events import AttemptState, EventLog, ModelTurn, NudgeSent, RunState, TaskState, replay
 
 
 def _indent(text: str, prefix: str) -> str:
@@ -33,14 +33,18 @@ def render_attempt(a: AttemptState, max_attempts: int, show_steps: bool) -> list
             if isinstance(s, ModelTurn):
                 text = s.text.strip().replace("\n", " ")
                 lines.append(f"    [turn {s.turn}] model ({s.stop_reason}, {s.duration_s:.1f}s): {text[:120]}")
+            elif isinstance(s, NudgeSent):
+                lines.append(f"    [turn {s.turn}] NUDGE: no tool call, sent back to work")
             else:
                 flag = " ERROR" if s.is_error else ""
                 lines.append(f"    [turn {s.turn}] tool {s.tool}{flag} ({s.duration_s:.2f}s): {s.result[:120]!r}")
     else:
         turns = sum(isinstance(s, ModelTurn) for s in a.steps)
-        tools = Counter(s.tool for s in a.steps if not isinstance(s, ModelTurn))
+        nudges = sum(isinstance(s, NudgeSent) for s in a.steps)
+        tools = Counter(s.tool for s in a.steps if not isinstance(s, ModelTurn | NudgeSent))
         used = ", ".join(f"{name}×{n}" for name, n in tools.items()) or "none"
-        lines.append(f"    Steps: {turns} model turn{'' if turns == 1 else 's'}; tools: {used}")
+        nudged = f"; nudges: {nudges}" if nudges else ""
+        lines.append(f"    Steps: {turns} model turn{'' if turns == 1 else 's'}; tools: {used}{nudged}")
 
     if a.tests:
         covered = sorted({t.criterion for t in a.tests.tests})

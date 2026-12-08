@@ -172,6 +172,16 @@ class ToolCall(EventBase):
     duration_s: float
 
 
+class NudgeSent(EventBase):
+    """The model replied without calling a tool, so the harness sent it back to work (D-021)."""
+
+    type: Literal["nudge_sent"] = "nudge_sent"
+    task_id: str
+    attempt: int
+    turn: int                    # the turn whose reply had no tool call
+    message: str
+
+
 # ---------- Parsing ----------
 
 # Every event type, told apart by its "type" field. Reading a line from events.jsonl
@@ -188,7 +198,8 @@ Event = Annotated[
     | AuditCompleted
     | TestsWritten
     | ModelTurn
-    | ToolCall,
+    | ToolCall
+    | NudgeSent,
     Field(discriminator="type"),
 ]
 
@@ -252,7 +263,7 @@ class AttemptState(BaseModel):
     expert: str
     brief: str
     faults: list[FaultInjected] = []
-    steps: list[ModelTurn | ToolCall] = []
+    steps: list[ModelTurn | ToolCall | NudgeSent] = []
     tests: TestsWritten | None = None       # test-writer attempts only
     ended_by: str | None = None             # None while the attempt is still running
     turns_used: int = 0
@@ -331,7 +342,7 @@ def replay(events: list[Event]) -> RunState:
                 t.attempts.append(AttemptState(n=e.attempt, expert=e.expert, brief=e.brief))
             case FaultInjected():
                 attempt(e.task_id, e.attempt).faults.append(e)
-            case ModelTurn() | ToolCall():
+            case ModelTurn() | ToolCall() | NudgeSent():
                 attempt(e.task_id, e.attempt).steps.append(e)
             case TestsWritten():
                 attempt(e.task_id, e.attempt).tests = e

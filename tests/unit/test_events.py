@@ -28,6 +28,7 @@ def run1_events() -> list:
                      input_tokens=1, output_tokens=1, duration_s=1),
         ev.ToolCall(run_id=R, task_id="T2", attempt=1, turn=1, tool="edit_file", input={}, result="OK",
                     is_error=False, duration_s=0.1),
+        ev.NudgeSent(run_id=R, task_id="T2", attempt=1, turn=2, message="call submit"),
         ev.AttemptEnded(run_id=R, task_id="T2", attempt=1, ended_by="submitted", turns_used=1, elapsed_s=3),
         ev.AuditCompleted(run_id=R, task_id="T2", attempt=1, verdict="reject", evidence=["returned 3, expected 5"],
                           failed_criteria=["C2"], feedback="You missed C2"),
@@ -101,7 +102,7 @@ def test_replay_rebuilds_run1():
 
     first, second = t2.attempts
     assert [f.detail for f in first.faults] == ["C2 removed"]
-    assert [s.type for s in first.steps] == ["model_turn", "tool_call"]
+    assert [s.type for s in first.steps] == ["model_turn", "tool_call", "nudge_sent"]
     assert first.audit.verdict == "reject"
     assert first.audit.failed_criteria == ["C2"]
     assert "You missed C2" in second.brief

@@ -4,6 +4,7 @@ Hand-written loop (D-001), same shape as the original main.py: call the model, r
 tools it asks for, send the results back, repeat. What's new:
 
 - Ends only on `submit` (D-017), the turn limit, the timeout (D-004), or an error.
+- A reply without any tool call gets a logged nudge back (D-021): this model can't be forced to use tools.
 - Every model turn and every tool call is appended to the event log as it happens (D-005).
 - No human in the loop: it never prompts for input (D-014).
 
@@ -18,12 +19,13 @@ from typing import Literal
 
 import anthropic
 
-from harness.events import EventLog, ModelTurn, ToolCall
+from harness.events import EventLog, ModelTurn, NudgeSent, ToolCall
 from harness.tools import Toolbox
 
 MODEL = "claude-sonnet-5-5"  # chosen by the owner
 MAX_TOKENS = 16_000
 SUBMIT = "submit"
+NUDGE = "You haven't called submit. Continue your work with the tools, or call submit if you are done."
 
 
 @dataclass
@@ -55,7 +57,6 @@ class AttemptContext:
 class ExpertConfig:
     system_prompt: str
     submit_definition: dict       # the submit tool's definition: its input schema is the hand-in shape
-    force_tool_use: bool = True   # D-017: on for task experts
 
 
 def run_attempt(
@@ -69,7 +70,6 @@ def run_attempt(
     start = time.monotonic()
     conversation = [{"role": "user", "content": brief}]
     tools = toolbox.definitions() + [expert.submit_definition]
-    tool_choice = {"type": "any"} if expert.force_tool_use else {"type": "auto"}
     turn = 0
 
     def elapsed() -> float:
@@ -92,7 +92,7 @@ def run_attempt(
                     max_tokens=MAX_TOKENS,
                     system=expert.system_prompt,
                     tools=tools,
-                    tool_choice=tool_choice,
+                    tool_choice={"type": "auto"},  # "any"/"tool" are rejected by this model (D-021)
                     messages=conversation,
                 )
             except anthropic.APITimeoutError:
@@ -133,10 +133,13 @@ def run_attempt(
                 return AttemptResult("submitted", turn, elapsed(), submission=submission)
 
             if not tool_results:
-                # Only possible when force_tool_use is off. How text-only experts finish is
-                # decided when they're designed (D-017, M3); until then it's an error, not a guess.
-                raise RuntimeError("expert replied without calling a tool; text-only experts aren't supported yet")
-            conversation.append({"role": "user", "content": tool_results})
+                # Plain-text reply: send it back to work (D-021). The turn limit bounds how often.
+                ctx.log.append(NudgeSent(
+                    run_id=ctx.run_id, task_id=ctx.task_id, attempt=ctx.attempt, turn=turn, message=NUDGE,
+                ))
+                conversation.append({"role": "user", "content": NUDGE})
+            else:
+                conversation.append({"role": "user", "content": tool_results})
 
     except Exception:
         # M1: any unexpected failure (API error, bug) ends the attempt as "error" with its traceback.

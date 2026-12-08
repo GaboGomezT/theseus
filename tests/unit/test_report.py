@@ -20,5 +20,7 @@ def test_report_shows_brief_evidence_feedback_and_reasons():
 
 def test_report_summarizes_steps_by_default_and_lists_them_on_request():
     run = replay(run1_events())
-    assert "Steps: 1 model turn; tools: edit_file×1" in render_run(run)
-    assert "[turn 1] tool edit_file" in render_run(run, show_steps=True)
+    assert "Steps: 1 model turn; tools: edit_file×1; nudges: 1" in render_run(run)
+    detailed = render_run(run, show_steps=True)
+    assert "[turn 1] tool edit_file" in detailed
+    assert "[turn 2] NUDGE" in detailed
