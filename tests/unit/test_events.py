@@ -192,3 +192,31 @@ def test_replay_keeps_how_an_attempt_ended_when_the_bug_comes_after_it():
 def test_replay_puts_api_retries_among_the_attempts_steps():
     events = run1_events()[:9] + [M2_EVENTS[0]]
     assert ev.replay(events).tasks["T2"].attempts[0].steps[-1].type == "api_retry"
+
+
+# ---------- Resume (D-029, D-033, D-034) ----------
+
+
+def test_a_resume_sets_the_run_back_to_running():
+    events = run1_events()[:9] + [
+        ev.RunEnded(run_id=R, status="interrupted", reason="api down", next_action="resume"),
+        ev.RunResumed(run_id=R, found="the run had ended interrupted: api down"),
+    ]
+    run = ev.replay(events)
+    assert (run.status, run.reason, run.next_action) == ("running", None, None)
+    assert [r.found for r in run.resumes] == ["the run had ended interrupted: api down"]
+    assert ev.parse_event(events[-1].model_dump_json()) == events[-1]
+
+
+def test_an_attempt_knows_its_submission_and_whether_it_counts():
+    events = run1_events()[:9] + [
+        ev.ToolCall(run_id=R, task_id="T2", attempt=1, turn=1, tool="submit", input={"files": ["a.py"]},
+                    result="Submission received.", is_error=False, duration_s=0),
+    ]
+    a = ev.replay(events).tasks["T2"].attempts[0]
+    assert a.submission == {"files": ["a.py"]}
+    assert a.charged and a.started_at is not None
+    for ended_by, charged in [("interrupted", True), ("api_unavailable", False), ("api_rejected", False)]:
+        done = ev.replay(events + [ev.AttemptEnded(run_id=R, task_id="T2", attempt=1, ended_by=ended_by,
+                                                   turns_used=1, elapsed_s=1)])
+        assert done.tasks["T2"].attempts[0].charged is charged

@@ -1,6 +1,7 @@
 """Command-line entry point for M1 (D-015).
 
     uv run --env-file .env main.py run filter_orders retry        # run a scenario variant (real model)
+    uv run --env-file .env main.py resume runs/<run_id>           # continue a run that died or was halted (D-029)
     uv run main.py show runs/<run_id> [--steps]                   # readable record of a run
 
 The interactive single-agent chat that used to live here was the starting point for the
@@ -15,10 +16,26 @@ from pathlib import Path
 
 import anthropic
 
-from harness.events import EventLog, replay
-from harness.orchestrator import Orchestrator, Scenario
+from harness.agent_loop import Limits
+from harness.events import EventLog, ReplayError, replay
+from harness.orchestrator import NotResumable, Orchestrator, Scenario
 from harness.report import render_run
 from tests.scenarios.expectations import check
+
+
+def report(state, module, variant: str, orchestrator: Orchestrator, show_steps: bool) -> int:
+    """Print the run's record, then whether it matched the variant's expected outcome (D-018)."""
+    print(render_run(state, show_steps=show_steps))
+    problems = check(state, module.VARIANTS[variant]["expected"])
+    print("\n" + "─" * 72)
+    if problems:
+        print("Expected outcome: NOT MET")
+        for p in problems:
+            print(f"  - {p}")
+    else:
+        print("Expected outcome: met")
+    print(f"Record: {orchestrator.log.path}")
+    return 1 if problems else 0
 
 
 def cmd_run(args) -> int:
@@ -29,20 +46,30 @@ def cmd_run(args) -> int:
     scenario = Scenario.load(module, args.variant)
     orchestrator = Orchestrator(anthropic.Anthropic(), scenario, runs_root=Path(args.runs))
     print(f"Running {scenario.name}:{scenario.variant} → {orchestrator.run_dir}", flush=True)
+    return report(orchestrator.run(), module, args.variant, orchestrator, args.steps)
 
-    state = orchestrator.run()
-    print(render_run(state, show_steps=args.steps))
 
-    problems = check(state, module.VARIANTS[args.variant]["expected"])
-    print("\n" + "─" * 72)
-    if problems:
-        print("Expected outcome: NOT MET")
-        for p in problems:
-            print(f"  - {p}")
-    else:
-        print("Expected outcome: met")
-    print(f"Record: {orchestrator.log.path}")
-    return 1 if problems else 0
+def cmd_resume(args) -> int:
+    """D-029, D-033: rebuild the run from its log and continue from the last thing it shows."""
+    run_dir = Path(args.run_dir)
+    try:
+        before = replay(EventLog(run_dir, run_id=run_dir.name).read())
+    except ReplayError as e:
+        print(f"can't read the run's log: {e}", file=sys.stderr)
+        return 2
+    name, variant = before.scenario.split(":", 1)
+    module = importlib.import_module(f"tests.scenarios.{name}.scenario")
+    orchestrator = Orchestrator(
+        anthropic.Anthropic(), Scenario.load(module, variant), runs_root=run_dir.parent, run_id=run_dir.name,
+        max_attempts=before.max_attempts, limits=Limits(max_turns=before.max_turns, timeout_s=before.timeout_s),
+    )
+    try:
+        state = orchestrator.resume()
+    except NotResumable as e:
+        print(f"not resumable: {e}", file=sys.stderr)
+        return 2
+    print(f"Resumed {before.scenario} → {run_dir}: {state.resumes[-1].found}", flush=True)
+    return report(state, module, variant, orchestrator, args.steps)
 
 
 def cmd_show(args) -> int:
@@ -62,6 +89,11 @@ def main() -> int:
     run.add_argument("--runs", default="runs", help="where run folders are created (default: runs)")
     run.add_argument("--steps", action="store_true", help="list every model turn and tool call")
     run.set_defaults(func=cmd_run)
+
+    resume = sub.add_parser("resume", help="continue a run that died, or was halted by the API or a harness bug")
+    resume.add_argument("run_dir", help="e.g. runs/run-20261208-153000-filter_orders-crash")
+    resume.add_argument("--steps", action="store_true", help="list every model turn and tool call")
+    resume.set_defaults(func=cmd_resume)
 
     show = sub.add_parser("show", help="print the readable record of a finished run")
     show.add_argument("run_dir", help="e.g. runs/run-20261208-153000-filter_orders-retry")

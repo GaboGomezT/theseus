@@ -5,7 +5,7 @@ first rejection named, which staged failures fired and how they were logged), ne
 model's wording.
 """
 
-from harness.events import ApiRetry, RunState, ToolCall
+from harness.events import ApiRetry, ModelTurn, RunState, ToolCall
 
 
 def check(state: RunState, expected: dict) -> list[str]:
@@ -29,6 +29,8 @@ def check(state: RunState, expected: dict) -> list[str]:
         term = expected["api_retry_error"]
         if not any(isinstance(s, ApiRetry) and term in s.error and s.traceback for s in steps):
             problems.append(f"no API retry logged with a traceback for {term}")
+    if expected.get("recovered_after_crash"):
+        problems += crash_recovery_problems(state)
 
     impl = next((t for t in state.tasks.values() if t.expert == "implementer"), None)
     want = expected.get("implementer", {})
@@ -54,4 +56,22 @@ def check(state: RunState, expected: dict) -> list[str]:
         if term not in (impl.next_action or ""):
             problems.append(f"implementer's next action doesn't mention {term}")
 
+    return problems
+
+
+def crash_recovery_problems(state: RunState) -> list[str]:
+    """D-029: the crashed attempt was finished by a resume, from the log, without re-running anything."""
+    if not state.resumes:
+        return ["the run was never resumed"]
+    resumed_at = state.resumes[0].seq
+    crashed = next((a for t in state.tasks.values() for a in t.attempts
+                    if any(f.fault == "crash-after-submit" for f in a.faults)), None)
+    if crashed is None:
+        return ["no attempt shows the crash"]
+    problems = []
+    if crashed.audit is None or crashed.audit.seq < resumed_at:
+        problems.append(f"attempt {crashed.n} wasn't audited after the resume")
+    rerun = [s for s in crashed.steps if isinstance(s, ModelTurn | ToolCall) and s.seq > resumed_at]
+    if rerun:
+        problems.append(f"attempt {crashed.n} has {len(rerun)} steps logged after the resume: work was redone")
     return problems

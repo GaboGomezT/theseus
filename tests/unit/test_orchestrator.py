@@ -4,7 +4,12 @@ from harness.agent_loop import Limits
 from harness.orchestrator import Orchestrator, Scenario
 from tests.scenarios.filter_orders import scenario as filter_orders
 from harness import orchestrator as orchestrator_module
-from tests.unit.fakes import FakeClient, api_error, reply, text_reply, tool_use
+from dataclasses import replace
+
+import pytest
+
+from harness.orchestrator import NotResumable
+from tests.unit.fakes import FakeClient, SimulatedCrash, api_error, crash, reply, text_reply, tool_use
 
 SUITE = '''import json, pathlib
 import pytest
@@ -379,3 +384,158 @@ def test_api_error_fault_fails_the_first_call_once_and_code_retries_it(tmp_path)
     assert a.steps[0].error.startswith("OverloadedError")
     assert slept == [2]
     assert len(client.requests) == 4          # the faulty call never reached the model
+
+
+# ---------- Resume (D-029, D-033, D-034) ----------
+
+PLAIN = replace(Scenario.load(filter_orders, "retry"), variant="plain", faults=[])  # C1–C4, no fault
+
+
+def start(tmp_path, scenario, script):
+    """A run's first part; returns (orchestrator, client). The caller runs or crashes it."""
+    client = FakeClient(script)
+    orch = Orchestrator(client, scenario, runs_root=tmp_path, run_id="r1", sleep=lambda s: None, crash=crash)
+    return orch, client
+
+
+def resume(tmp_path, scenario, script):
+    """A new process picking the same run up: a fresh orchestrator over the same run folder."""
+    return start(tmp_path, scenario, script)[0].resume(), None
+
+
+def tool_calls(state, task_id, tool):
+    return [s for a in state.tasks[task_id].attempts for s in a.steps if s.type == "tool_call" and s.tool == tool]
+
+
+def test_a_crash_after_submit_is_audited_on_resume_and_nothing_is_rerun(tmp_path):
+    crash_scenario = Scenario.load(filter_orders, "crash")
+    orch, _ = start(tmp_path, crash_scenario,
+                    write_and_submit("test_orders.py", SUITE) + write_and_submit("filter_orders.py", CORRECT))
+    with pytest.raises(SimulatedCrash):
+        orch.run()
+
+    died = orch.state()
+    a = died.tasks["T2"].attempts[0]
+    assert died.status == "running" and a.ended_by is None       # what the harness believes: unfinished
+    assert a.submission == {"files": ["filter_orders.py"]} and a.audit is None
+    assert [f.fault for f in a.faults] == ["crash-after-submit"]
+
+    client = FakeClient([])                                       # the resume may not call the model at all
+    state = Orchestrator(client, crash_scenario, runs_root=tmp_path, run_id="r1", crash=crash).resume()
+
+    assert state.status == "completed"
+    assert state.resumes[0].found == ("the run had no run_ended: the process died; "
+                                      "T2 attempt 1 was in progress; its submit is in the log")
+    a = state.tasks["T2"].attempts[0]
+    assert a.ended_by == "submitted" and a.audit.verdict == "accept"
+    assert a.audit.seq > state.resumes[0].seq                      # audited after the resume, from the log
+    assert state.tasks["T2"].final_reason == "accepted on attempt 1/3"
+    assert client.requests == []
+    assert len(tool_calls(state, "T2", "edit_file")) == 1         # the edit was applied once
+    assert (tmp_path / "r1" / "workspace" / "filter_orders.py").read_text() == CORRECT
+
+
+def test_a_crash_before_submit_counts_as_an_interrupted_attempt(tmp_path):
+    edit = reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": "", "new_str": CORRECT}))
+    orch, _ = start(tmp_path, PLAIN, write_and_submit("test_orders.py", SUITE) + [edit, SimulatedCrash()])
+    with pytest.raises(SimulatedCrash):
+        orch.run()
+
+    state, _ = resume(tmp_path, PLAIN, [reply(tool_use("submit", {"files": ["filter_orders.py"]}))])
+
+    assert state.status == "completed"
+    first, second = state.tasks["T2"].attempts
+    assert first.ended_by == "interrupted" and first.charged
+    assert "interrupted before you called submit" in second.brief
+    assert state.tasks["T2"].final_reason == "accepted on attempt 2/3"
+    assert len(tool_calls(state, "T2", "edit_file")) == 1         # attempt 2 found the file; nothing re-applied
+
+
+def test_an_api_outage_is_resumed_with_a_new_attempt_that_is_not_charged_for_it(tmp_path):
+    orch, _ = start(tmp_path, PLAIN, write_and_submit("test_orders.py", SUITE) + [api_error(529)] * 5)
+    assert orch.run().status == "interrupted"
+
+    state, _ = resume(tmp_path, PLAIN, write_and_submit("filter_orders.py", CORRECT))
+
+    assert state.status == "completed"
+    assert state.resumes[0].found.startswith("the run had ended interrupted: T2 attempt 1: api_unavailable")
+    outage, retry = state.tasks["T2"].attempts
+    assert not outage.charged
+    assert "the API was unavailable, not by anything you did" in retry.brief
+    assert state.tasks["T2"].final_reason == "accepted on attempt 2 (1/3 counted)"
+
+
+def test_uncharged_attempts_dont_count_toward_the_limit(tmp_path):
+    orch, _ = start(tmp_path, PLAIN, write_and_submit("test_orders.py", SUITE) + [api_error(401)])
+    assert orch.run().status == "stopped"
+
+    rejected = write_and_submit("filter_orders.py", MISSES_C2) + [reply(tool_use("submit", {"files": ["filter_orders.py"]}))] * 2
+    state, _ = resume(tmp_path, PLAIN, rejected)
+
+    t2 = state.tasks["T2"]
+    assert t2.status == "stopped"
+    assert [a.n for a in t2.attempts] == [1, 2, 3, 4]
+    assert t2.final_reason.startswith("3/3 attempts without acceptance (attempt 2: rejected on C2;")
+    assert "(+1 cut short by the API or the harness, not counted)" in t2.final_reason
+
+
+def test_a_feedback_survives_an_uncharged_attempt(tmp_path):
+    retry = Scenario.load(filter_orders, "retry")
+    orch, _ = start(tmp_path, retry, write_and_submit("test_orders.py", SUITE)
+                    + write_and_submit("filter_orders.py", MISSES_C2) + [api_error(529)] * 5)
+    assert orch.run().status == "interrupted"
+
+    fix = [reply(tool_use("edit_file", {"path": "filter_orders.py", "old_str": MISSES_C2, "new_str": CORRECT})),
+           reply(tool_use("submit", {"files": ["filter_orders.py"]}))]
+    state, _ = resume(tmp_path, retry, fix)
+
+    rejected, outage, fixed = state.tasks["T2"].attempts
+    assert rejected.audit.feedback in fixed.brief                 # the C2 feedback isn't lost to the outage
+    assert "Keep passing: C1, C3, C4." in fixed.brief
+    assert "the API was unavailable" in fixed.brief
+    assert state.tasks["T2"].final_reason == "accepted on attempt 3 (2/3 counted)"
+
+
+def test_a_harness_bug_is_resumed_once_fixed_without_calling_the_model(tmp_path, monkeypatch):
+    def broken_audit(*args, **kwargs):
+        raise KeyError("missing field")
+
+    monkeypatch.setattr(orchestrator_module, "audit_test_suite", broken_audit)
+    orch, _ = start(tmp_path, PLAIN, write_and_submit("test_orders.py", SUITE))
+    assert orch.run().status == "stopped"
+    monkeypatch.undo()                                            # "the bug is fixed"
+
+    client = FakeClient(write_and_submit("filter_orders.py", CORRECT))
+    state = Orchestrator(client, PLAIN, runs_root=tmp_path, run_id="r1").resume()
+
+    assert state.status == "completed"
+    assert "T1 attempt 1 was handed in but never audited" in state.resumes[0].found
+    assert state.tasks["T1"].final_reason == "accepted on attempt 1/3"
+    assert len(client.requests) == 2                              # T2 only: T1 was audited, not redone
+
+
+def test_a_staged_fault_does_not_fire_again_after_a_resume(tmp_path):
+    tool_error = Scenario.load(filter_orders, "tool-error")
+    failing_edit = reply(tool_use("edit_file", {"path": "test_orders.py", "old_str": "", "new_str": SUITE}))
+    orch, _ = start(tmp_path, tool_error, [failing_edit, api_error(401)])
+    assert orch.run().status == "stopped"
+
+    state, _ = resume(tmp_path, tool_error, write_and_submit("test_orders.py", SUITE)
+                      + write_and_submit("filter_orders.py", CORRECT))
+
+    assert state.status == "completed"
+    fired = [f for t in state.tasks.values() for a in t.attempts for f in a.faults]
+    assert [f.fault for f in fired] == ["tool-exception"]
+
+
+def test_finished_runs_and_runs_stopped_at_the_limit_are_not_resumable(tmp_path):
+    done, _ = start(tmp_path / "a", PLAIN, write_and_submit("test_orders.py", SUITE)
+                    + write_and_submit("filter_orders.py", CORRECT))
+    done.run()
+    with pytest.raises(NotResumable, match="already completed"):
+        start(tmp_path / "a", PLAIN, [])[0].resume()
+
+    limited, _ = start(tmp_path / "b", PLAIN, [reply(tool_use("submit", {"files": []}))] * 3)
+    assert limited.run().status == "stopped"
+    with pytest.raises(NotResumable, match="T1 stopped at its attempt limit"):
+        start(tmp_path / "b", PLAIN, [])[0].resume()

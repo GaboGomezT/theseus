@@ -19,8 +19,14 @@ def _indent(text: str, prefix: str) -> str:
 
 
 def render_attempt(a: AttemptState, max_attempts: int, show_steps: bool) -> list[str]:
-    ended = a.ended_by or "running"
-    lines = [f"  Attempt {a.n}/{max_attempts} · {a.expert} · {ended} · {a.turns_used} turns · {a.elapsed_s:.1f}s"]
+    counted = "" if a.charged else " · not counted"  # D-034
+    if a.ended_by is None:  # unfinished (running, or the process died): say what its steps show (D-029)
+        turns = sum(isinstance(s, ModelTurn) for s in a.steps)
+        submitted = "submit logged" if a.submission is not None else "no submit yet"
+        lines = [f"  Attempt {a.n}/{max_attempts} · {a.expert} · UNFINISHED ({submitted}) · {turns} turn{"" if turns == 1 else "s"} so far"]
+    else:
+        lines = [f"  Attempt {a.n}/{max_attempts} · {a.expert} · {a.ended_by}{counted} · "
+                 f"{a.turns_used} turns · {a.elapsed_s:.1f}s"]
 
     for f in a.faults:
         lines.append(f"    ⚠ FAULT INJECTED: {f.fault}: {f.detail}")
@@ -99,6 +105,8 @@ def render_run(run: RunState, show_steps: bool = False) -> str:
         f"Limits: {run.max_attempts} attempts/task · {run.max_turns} turns/attempt · {run.timeout_s:.0f}s/attempt",
         f"Faults enabled: {', '.join(run.faults) or 'none'}",
     ]
+    for r in run.resumes:  # D-029
+        lines.append(f"RESUMED: {r.found}")
     if run.next_action:
         lines.append(f"NEXT ACTION: {run.next_action}")
     for e in run.harness_errors:  # D-028

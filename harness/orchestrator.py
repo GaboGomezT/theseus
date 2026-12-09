@@ -3,9 +3,15 @@
 For M1 the plan is fixed (we play the planner): T1 test writer → T2 implementer (D-007).
 Every decision is appended to the event log before anything acts on it (D-005), and the
 rules for accept / retry / stop are D-023.
+
+The log is what the harness believes (D-029): each step of a task is chosen from the task's
+state as replayed from the log, never from local variables. So a fresh run and a resumed run
+take the same path, and a resume continues from the last thing the log shows.
 """
 
+import os
 import shutil
+import sys
 import time
 import traceback
 from collections.abc import Callable
@@ -17,7 +23,7 @@ from types import ModuleType
 import anthropic
 
 from harness import events as ev
-from harness.agent_loop import AttemptContext, AttemptResult, Limits, run_attempt
+from harness.agent_loop import AttemptContext, Limits, run_attempt
 from harness.auditor import AuditResult, audit_implementation, audit_test_suite
 from harness.experts import IMPLEMENTER, TEST_WRITER, Expert
 from harness.faults import ApiFault, ToolFault
@@ -25,9 +31,19 @@ from harness.tools import Toolbox
 
 MAX_ATTEMPTS = 3  # D-004
 
-ENDING_NOTES = {  # D-023: the note a retry brief gets when the previous attempt didn't reach an audit
+CRASH_EXIT_CODE = 75  # D-030: the crash-after-submit fault's exit status
+
+ENDING_NOTES = {  # D-023, D-034: the note a retry brief gets when the previous attempt didn't reach an audit
     "turn_limit": "Your previous attempt ran out of turns without calling submit. Your work is still in your workspace.",
     "timeout": "Your previous attempt ran out of time without calling submit. Your work is still in your workspace.",
+    "interrupted": "Your previous attempt was interrupted before you called submit (the harness stopped). "
+                   "Your work is still in your workspace.",
+    "api_unavailable": "Your previous attempt was cut short because the API was unavailable, not by anything "
+                       "you did. Your work is still in your workspace.",
+    "api_rejected": "Your previous attempt was cut short by an API error, not by anything you did. "
+                    "Your work is still in your workspace.",
+    "harness_error": "Your previous attempt was cut short by an error in the harness, not by anything you did. "
+                     "Your work is still in your workspace.",
 }
 
 # D-028: API failures only a person (or time) can fix end the run; they are never charged to the expert.
@@ -36,6 +52,10 @@ API_HALTS = {
     "api_rejected": ("stopped", "The API refused the request. Check the API key or the request, then resume."),
 }
 HARNESS_BUG_ACTION = "A bug in the harness stopped the run. Fix the bug shown in the traceback, then resume."
+
+
+class NotResumable(Exception):
+    """The run can't be resumed (D-033); the message says why and what to do instead."""
 
 
 class RunHalted(Exception):
@@ -99,6 +119,7 @@ class Orchestrator:
         limits: Limits = Limits(),
         run_id: str | None = None,
         sleep: Callable[[float], None] = time.sleep,  # waits between API retries; tests pass a recorder
+        crash: Callable[[], None] | None = None,      # D-030: how the crash fault kills the run; tests raise
     ):
         self.client = client
         self.sleep = sleep
@@ -112,15 +133,21 @@ class Orchestrator:
             Task("T1", TEST_WRITER, folder="tests", depends_on=[]),
             Task("T2", IMPLEMENTER, folder="workspace", depends_on=["T1"]),
         ]
-        self.accepted_suite: tuple[Path, list[str]] | None = None  # T1's audit folder + test files
         self.current: tuple[str, int] | None = None  # (task, attempt) in progress, to locate errors and faults
+        self.crash = crash or self.exit_now
 
-        # D-030: staged failures, each fired once per run and recorded when it fires.
+        # D-030: staged failures, each fired once per run and recorded when it fires. A fault already in
+        # the log (before a resume) has fired, so it doesn't fire again.
+        fired = {e.fault for e in self.log.read() if isinstance(e, ev.FaultInjected)}
         tool = scenario.fault_arg("tool-exception")
         self.tool_fault = ToolFault(tool, self.fault_recorder("tool-exception")) if tool else None
+        if self.tool_fault:
+            self.tool_fault.fired = "tool-exception" in fired
         status = scenario.fault_arg("api-error")
         if status:
             self.client = ApiFault(client, int(status), self.fault_recorder("api-error"))
+            self.client.fired = "api-error" in fired
+        self.crash_task = None if "crash-after-submit" in fired else scenario.fault_arg("crash-after-submit")
 
     def emit(self, event_class, **fields):
         return self.log.append(event_class(run_id=self.run_id, **fields))
@@ -132,6 +159,15 @@ class Orchestrator:
             self.emit(ev.FaultInjected, task_id=task_id, attempt=attempt, fault=fault, detail=detail)
         return record
 
+    def exit_now(self) -> None:
+        """D-030: die the hard way, with no cleanup and no further events, as a killed process would."""
+        print(f"\n⚠ FAULT crash-after-submit: the process is exiting now.\n"
+              f"Resume with: uv run --env-file .env main.py resume {self.run_dir}", file=sys.stderr, flush=True)
+        os._exit(CRASH_EXIT_CODE)
+
+    def state(self) -> ev.RunState:
+        return ev.replay(self.log.read())
+
     # ---------- The run ----------
 
     def run(self) -> ev.RunState:
@@ -141,7 +177,36 @@ class Orchestrator:
         for t in self.tasks:
             self.emit(ev.TaskCreated, task_id=t.task_id, expert=t.expert.role, goal=s.goal,
                       criteria=s.criteria, depends_on=t.depends_on)
+        return self.drive()
 
+    def resume(self) -> ev.RunState:
+        """D-029, D-033: continue a run from the last thing its log shows."""
+        run = self.state()
+        if run.status == "completed":
+            raise NotResumable("the run already completed")
+        stopped = [t for t in run.tasks.values() if t.status == "stopped"]
+        if stopped:
+            t = stopped[0]
+            raise NotResumable(f"{t.task_id} stopped at its attempt limit; that needs a person to change the "
+                               f"criteria, then a new run. Its next action: {t.next_action}")
+        self.emit(ev.RunResumed, found=self.describe(run))
+        return self.drive()
+
+    @staticmethod
+    def describe(run: ev.RunState) -> str:
+        """What a resume found in the log, in one line."""
+        parts = [f"the run had ended {run.status}: {run.reason}" if run.status != "running"
+                 else "the run had no run_ended: the process died"]
+        for t in run.tasks.values():
+            last = t.attempts[-1] if t.attempts else None
+            if last and last.ended_by is None:
+                handed_in = "its submit is in the log" if last.submission is not None else "no submit in the log"
+                parts.append(f"{t.task_id} attempt {last.n} was in progress; {handed_in}")
+            elif last and last.ended_by == "submitted" and last.audit is None:
+                parts.append(f"{t.task_id} attempt {last.n} was handed in but never audited")
+        return "; ".join(parts)
+
+    def drive(self) -> ev.RunState:
         try:
             # Tasks are in dependency order, so the first stopped task blocks everything after it (D-023).
             for i, t in enumerate(self.tasks):
@@ -149,10 +214,10 @@ class Orchestrator:
                     not_started = [x.task_id for x in self.tasks[i + 1:]]
                     reason = f"{t.task_id} stopped" + (f"; {', '.join(not_started)} not started" if not_started else "")
                     self.emit(ev.RunEnded, status="stopped", reason=reason)
-                    return ev.replay(self.log.read())
+                    return self.state()
         except RunHalted as h:
             self.emit(ev.RunEnded, status=h.status, reason=h.reason, next_action=h.next_action)
-            return ev.replay(self.log.read())
+            return self.state()
         except Exception as e:
             # D-028: a bug in our own code. Log it with its traceback and stop; the expert isn't blamed.
             task_id, attempt = self.current or (None, None)
@@ -160,31 +225,53 @@ class Orchestrator:
             where = f" in {task_id} attempt {attempt}" if task_id else ""
             self.emit(ev.RunEnded, status="stopped", reason=f"harness error{where}: {type(e).__name__}: {e}",
                       next_action=HARNESS_BUG_ACTION)
-            return ev.replay(self.log.read())
+            return self.state()
 
         self.emit(ev.RunEnded, status="completed", reason="all tasks accepted")
-        return ev.replay(self.log.read())
+        return self.state()
 
     # ---------- One task: attempts until accept or the limit (D-023) ----------
 
     def run_task(self, t: Task) -> bool:
+        """Take the task's next step, as its replayed state says, until it is accepted or stopped."""
         s = self.scenario
         folder = self.run_dir / t.folder
         folder.mkdir(parents=True, exist_ok=True)
-        for f in s.input_files:  # D-016: inputs are copied into each expert's own folder
-            shutil.copy(f, folder / f.name)
+        for f in s.input_files:  # D-016: inputs are copied into each expert's own folder (once: D-029)
+            if not (folder / f.name).exists():
+                shutil.copy(f, folder / f.name)
         toolbox = Toolbox(folder, t.expert.tools, fault=self.tool_fault)
-
         dropped = s.dropped_criteria() if t.expert is IMPLEMENTER else set()
         brief_criteria = [c for c in s.criteria if c.id not in dropped]
-        feedback: str | None = None
-        history: list[str] = []          # per-attempt outcome, for the stop reason
-        last_summary = ""
-        known = {c.id for c in s.criteria}
-        claimed: set[str] = set()        # criteria the expert has said conflict (D-027: recorded, never decisive)
 
-        for n in range(1, self.max_attempts + 1):
-            brief = t.expert.build_brief(s.goal, brief_criteria, feedback)
+        while True:
+            task = self.state().tasks[t.task_id]
+            if task.status == "accepted":
+                return True
+            last = task.attempts[-1] if task.attempts else None
+
+            # D-029: finish whatever the log shows as unfinished, without redoing any logged step.
+            if last and last.ended_by is None:
+                self.close_interrupted(t, last)
+                continue
+            if last and last.ended_by == "submitted" and last.audit is None:
+                self.current = (t.task_id, last.n)
+                self.audit(t, last.n, (last.submission or {}).get("files", []))
+                continue
+            if last and last.audit and last.audit.verdict == "accept":
+                counted = sum(a.charged for a in task.attempts)
+                where = f"{last.n}/{self.max_attempts}" if counted == last.n else \
+                    f"{last.n} ({counted}/{self.max_attempts} counted)"
+                self.emit(ev.TaskAccepted, task_id=t.task_id, attempt=last.n, reason=f"accepted on attempt {where}")
+                return True
+
+            # D-034: only attempts charged to the expert count toward the limit.
+            if sum(a.charged for a in task.attempts) >= self.max_attempts:
+                self.stop(t, task)
+                return False
+
+            n = (last.n if last else 0) + 1
+            brief = t.expert.build_brief(s.goal, brief_criteria, self.feedback_for(t, task.attempts))
             self.current = (t.task_id, n)
             self.emit(ev.AttemptStarted, task_id=t.task_id, attempt=n, expert=t.expert.role, brief=brief)
             for c in sorted(dropped):
@@ -193,44 +280,54 @@ class Orchestrator:
 
             ctx = AttemptContext(self.log, self.run_id, t.task_id, n)
             result = run_attempt(self.client, ctx, t.expert.config, toolbox, brief, self.limits, self.sleep)
-            submission = result.submission or {}
-            files = submission.get("files", [])
-            last_summary = submission.get("summary", last_summary)
-            declared = sorted(set(submission.get("conflicting_criteria", [])) & known)
+            if result.ended_by == "submitted" and t.task_id == self.crash_task:
+                # D-030: the submit is in the log; die before attempt_ended, as a killed process would.
+                self.emit(ev.FaultInjected, task_id=t.task_id, attempt=n, fault="crash-after-submit",
+                          detail="process killed after submit was logged, before the attempt was marked ended")
+                self.crash_task = None
+                self.crash()
+            files = (result.submission or {}).get("files", [])
             self.emit(ev.AttemptEnded, task_id=t.task_id, attempt=n, ended_by=result.ended_by,
                       turns_used=result.turns_used, elapsed_s=result.elapsed_s,
                       output_ref=", ".join(files) or None, error=result.error, traceback=result.traceback)
-
             if result.ended_by in API_HALTS:
                 status, next_action = API_HALTS[result.ended_by]
                 raise RunHalted(status, f"{t.task_id} attempt {n}: {result.ended_by} ({result.error})", next_action)
-            if result.ended_by != "submitted":
-                feedback = ENDING_NOTES[result.ended_by]
-                history.append(f"attempt {n}: {result.ended_by}")
-                continue
 
-            audit = self.audit(t, n, files)
-            if audit.verdict == "accept":
-                self.emit(ev.TaskAccepted, task_id=t.task_id, attempt=n,
-                          reason=f"accepted on attempt {n}/{self.max_attempts}")
-                return True
-            failed_per_attempt = self.failed_per_attempt(t.task_id)
-            feedback = audit.feedback
-            if t.expert is IMPLEMENTER:
-                feedback += self.preserve_and_repair(failed_per_attempt, known)
+    def close_interrupted(self, t: Task, a: ev.AttemptState) -> None:
+        """D-029: log how an attempt that died mid-way ended, from what its steps show. Nothing is re-run."""
+        submission = a.submission
+        last_ts = a.steps[-1].ts if a.steps else a.started_at
+        elapsed = (last_ts - a.started_at).total_seconds() if a.started_at else 0.0
+        turns = sum(isinstance(x, ev.ModelTurn) for x in a.steps)
+        files = (submission or {}).get("files", [])
+        self.emit(ev.AttemptEnded, task_id=t.task_id, attempt=a.n,
+                  ended_by="submitted" if submission is not None else "interrupted",
+                  turns_used=turns, elapsed_s=elapsed, output_ref=", ".join(files) or None)
 
-            # D-027: a conflict claim is recorded and flagged, but never ends a task: pass/fail results
-            # can't tell a conflict from a regression, so only the attempt limit stops a task.
-            line = f"attempt {n}: rejected on {', '.join(audit.failed_criteria) or 'structure'}"
-            if declared:
-                claimed |= set(declared)
-                pattern = ("failures alternated between them, consistent with a conflict but not proof"
-                           if self.alternated(failed_per_attempt, set(declared)) else "not shown by the audits")
-                line += f" (expert reports a {'/'.join(declared)} conflict; {pattern})"
-            history.append(line)
+    def feedback_for(self, t: Task, attempts: list[ev.AttemptState]) -> str | None:
+        """What the next brief says about the attempts so far, from the log (D-023, D-027, D-034)."""
+        if not attempts:
+            return None
+        a = attempts[-1]
+        if not a.charged:
+            # Not the expert's doing: repeat what that attempt was told, and say why it was cut short.
+            earlier = self.feedback_for(t, attempts[:-1])
+            return "\n\n".join(x for x in (earlier, ENDING_NOTES[a.ended_by]) if x)
+        if a.audit is None:
+            return ENDING_NOTES[a.ended_by]
+        feedback = a.audit.feedback
+        if t.expert is IMPLEMENTER:
+            known = {c.id for c in self.scenario.criteria}
+            feedback += self.preserve_and_repair(self.failed_per_attempt(attempts), known)
+        return feedback
 
-        self.stop(t, history, last_summary, claimed)
-        return False
+    def accepted_suite(self) -> tuple[Path, list[str]]:
+        """T1's accepted audit folder and test files, from the log (D-029: survives a resume)."""
+        t1 = self.state().tasks["T1"]
+        a = next(a for a in t1.attempts if a.audit and a.audit.verdict == "accept")
+        files = (a.submission or {}).get("files", [])
+        return self.run_dir / "audit" / f"T1-attempt-{a.n}", [Path(f).name for f in files]
 
     def audit(self, t: Task, n: int, files: list[str]) -> AuditResult:
         s = self.scenario
@@ -240,10 +337,8 @@ class Orchestrator:
             audit = audit_test_suite(source, files, audit_dir, s.input_files, s.module, s.function, s.criteria)
             if audit.tests:  # D-019: built from what pytest collected, not from the model's claims
                 self.emit(ev.TestsWritten, task_id=t.task_id, attempt=n, files=files, tests=audit.tests)
-            if audit.verdict == "accept":
-                self.accepted_suite = (audit_dir, [Path(f).name for f in files])
         else:
-            suite_dir, suite_files = self.accepted_suite
+            suite_dir, suite_files = self.accepted_suite()
             tamper = None
             if s.corrupts_output():
                 tamper = self.corrupt_output
@@ -255,9 +350,9 @@ class Orchestrator:
                   evidence=audit.evidence, failed_criteria=audit.failed_criteria, feedback=audit.feedback)
         return audit
 
-    def failed_per_attempt(self, task_id: str) -> list[tuple[int, set[str]]]:
-        """(attempt number, failed criteria) for every audited attempt of a task, from the log."""
-        attempts = ev.replay(self.log.read()).tasks[task_id].attempts
+    @staticmethod
+    def failed_per_attempt(attempts: list[ev.AttemptState]) -> list[tuple[int, set[str]]]:
+        """(attempt number, failed criteria) for every audited attempt, from the log."""
         return [(a.n, set(a.audit.failed_criteria)) for a in attempts if a.audit]
 
     @staticmethod
@@ -292,11 +387,39 @@ class Orchestrator:
         f = self.scenario.function
         (audit_dir / self.scenario.module).write_text(f"def {f}(*args, **kwargs):\n    return []\n")
 
-    def stop(self, t: Task, history: list[str], summary: str, claimed: set[str] = frozenset()) -> None:
-        """D-023: say why the task stopped and what the user should do next."""
-        state = ev.replay(self.log.read()).tasks[t.task_id]
-        involved = sorted({c for a in state.attempts if a.audit for c in a.audit.failed_criteria})
+    def stop(self, t: Task, task: ev.TaskState) -> None:
+        """D-023: say why the task stopped and what the user should do next, from the log."""
+        known = {c.id for c in self.scenario.criteria}
+        history: list[str] = []          # per-attempt outcome, for the stop reason
+        claimed: set[str] = set()        # criteria the expert has said conflict (D-027: recorded, never decisive)
+        summary = ""
+        audited: list[ev.AttemptState] = []
+        for a in task.attempts:
+            if not a.charged:
+                continue
+            submission = a.submission or {}
+            summary = submission.get("summary", summary)
+            if a.audit is None:
+                history.append(f"attempt {a.n}: {a.ended_by}")
+                continue
+            audited.append(a)
+            # D-027: a conflict claim is recorded and flagged, but never ends a task: pass/fail results
+            # can't tell a conflict from a regression, so only the attempt limit stops a task.
+            line = f"attempt {a.n}: rejected on {', '.join(a.audit.failed_criteria) or 'structure'}"
+            declared = sorted(set(submission.get("conflicting_criteria", [])) & known)
+            if declared:
+                claimed |= set(declared)
+                pattern = ("failures alternated between them, consistent with a conflict but not proof"
+                           if self.alternated(self.failed_per_attempt(audited), set(declared))
+                           else "not shown by the audits")
+                line += f" (expert reports a {'/'.join(declared)} conflict; {pattern})"
+            history.append(line)
+
+        involved = sorted({c for a in audited for c in a.audit.failed_criteria})
         reason = f"{len(history)}/{self.max_attempts} attempts without acceptance ({'; '.join(history)})"
+        uncounted = sum(not a.charged for a in task.attempts)
+        if uncounted:  # D-034
+            reason += f" (+{uncounted} cut short by the API or the harness, not counted)"
         if summary:
             reason += f". Expert's last note: {summary}"
         if claimed:

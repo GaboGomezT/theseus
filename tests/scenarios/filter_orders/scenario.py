@@ -7,7 +7,7 @@ experts produce them at runtime.
 Each variant has an EXPECTED outcome. It checks the harness's decisions (which criterion
 was rejected, how the task ended), never the model's wording.
 
-Five variants:
+Six variants:
 - "retry":      C2 is dropped from every implementer brief, so attempt 1 misses it, the
                 auditor catches it, and the feedback alone gets it fixed (D-002, D-023).
 - "impossible": C5 contradicts C3. The implementer reports the conflict, which is recorded but
@@ -19,6 +19,9 @@ Five variants:
                 the traceback, and the run still completes (D-028, D-030).
 - "api-error":  the run's first model call fails with 529 (overloaded). Our code retries it,
                 logs the retry, and the run still completes (D-028, D-030).
+- "crash":      the process dies right after the implementer's submit is logged. `main.py resume`
+                audits that submission from the log, re-running nothing, and the run completes
+                (D-029, D-030).
 """
 
 from pathlib import Path
@@ -106,6 +109,16 @@ VARIANTS = {
             "run_status": "completed",              # D-028: retried by code, not charged to the expert
             "faults_fired": ["api-error"],
             "api_retry_error": "OverloadedError",   # the logged retry names the error it retried
+            "implementer": {"status": "accepted"},
+        },
+    },
+    "crash": {
+        "criteria": CRITERIA,
+        "faults": ["crash-after-submit:T2"],  # dies after T2's submit is logged; finish with `resume` (D-030)
+        "expected": {
+            "run_status": "completed",
+            "faults_fired": ["crash-after-submit"],
+            "recovered_after_crash": True,   # resumed; audited after the resume; no step re-run (D-029)
             "implementer": {"status": "accepted"},
         },
     },

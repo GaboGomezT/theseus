@@ -12,6 +12,7 @@ import pytest
 from harness.orchestrator import Orchestrator, Scenario
 from tests.scenarios.expectations import check
 from tests.scenarios.filter_orders import scenario as filter_orders
+from tests.unit.fakes import SimulatedCrash, crash
 
 pytestmark = pytest.mark.skipif(not os.environ.get("ANTHROPIC_API_KEY"), reason="needs ANTHROPIC_API_KEY")
 
@@ -19,5 +20,12 @@ pytestmark = pytest.mark.skipif(not os.environ.get("ANTHROPIC_API_KEY"), reason=
 @pytest.mark.parametrize("variant", list(filter_orders.VARIANTS))
 def test_filter_orders(variant, tmp_path):
     scenario = Scenario.load(filter_orders, variant)
-    state = Orchestrator(anthropic.Anthropic(), scenario, runs_root=tmp_path).run()
+    client = anthropic.Anthropic()
+    # The crash fault would os._exit pytest itself; here it raises instead, and a second
+    # orchestrator resumes the run from its log, as `main.py resume` does (D-029, D-030).
+    orch = Orchestrator(client, scenario, runs_root=tmp_path, crash=crash)
+    try:
+        state = orch.run()
+    except SimulatedCrash:
+        state = Orchestrator(client, scenario, runs_root=tmp_path, run_id=orch.run_id).resume()
     assert check(state, filter_orders.VARIANTS[variant]["expected"]) == []

@@ -747,3 +747,43 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** `show --steps` prints the traceback under each API retry, and under an attempt that an API failure ended. The one-line `error` stays as the short form used in reasons.
 
 **Defense:** "Every failure the harness handles, from a tool or from the API, is in the log with its traceback, next to the run, task and attempt it happened in."
+
+## D-033: Which ended runs `resume` can continue
+- **Date:** 2026-12-08
+- **Milestone:** M2
+- **Requirements:** A4, A7
+- **Status:** Accepted
+
+**Question:** D-029's `resume` continues a run that died. Which runs that *ended* can it continue as well?
+
+**Options considered:**
+- (a) Every run that ended for a reason outside the expert's work: `interrupted` by an API outage, or `stopped` by a refused API request or a harness bug, once the cause is fixed. A run stopped because a task hit its attempt limit can't be resumed, because its next action ("change the criteria") means a new run (pros: same mechanism as a crash, little extra code / cons: `resume` has to tell the reasons for a stop apart)
+- (b) Only runs that died, and runs that ended `interrupted` (pros: narrower / cons: a fixed API key or a fixed bug means starting over)
+
+**Decision:** (a). `resume` refuses a completed run, and a run with a task stopped at its attempt limit, and says why.
+
+**Rationale:** The owner chose (a).
+
+**Consequences:** A `run_resumed` event marks each resume and records what it found; replay sets the run back to `running`. After a harness bug in the auditor is fixed, a resume audits the attempt that was already handed in, without calling the model again.
+
+**Defense:** "Anything that isn't the expert's fault can be resumed once the cause is fixed. A task that ran out of attempts can't, because only a person changing the criteria can fix it, and that's a new run."
+
+## D-034: Attempts not charged to the expert keep their number but don't count toward the limit
+- **Date:** 2026-12-08
+- **Milestone:** M2
+- **Requirements:** A7
+- **Status:** Accepted
+
+**Question:** D-028 says an attempt cut short by the API or by a harness bug isn't charged to the expert. How does that show in attempt numbers and in the limit?
+
+**Options considered:**
+- (a) Attempt numbers keep counting up, and the limit counts only charged attempts (pros: every attempt has its own number in the log / cons: an attempt number can be higher than the limit)
+- (b) The uncharged attempt's number is used again (pros: tidier numbers / cons: two `attempt 1` entries in the log, which replay rejects)
+
+**Decision:** (a). Attempts that ended `api_unavailable`, `api_rejected` or `harness_error` are not counted. An attempt that died in a crash (`interrupted`) *is* counted (D-029). The next brief after an uncharged attempt repeats the feedback that attempt had, plus a note that it was cut short through no fault of the expert's. Reasons name both counts when they differ, e.g. "accepted on attempt 2 (1/3 counted)".
+
+**Rationale:** The owner chose (a).
+
+**Consequences:** The orchestrator works out the attempt count, the feedback and the stop reason from the log, not from local variables. A fresh run and a resumed run therefore follow the same code.
+
+**Defense:** "The limit measures the expert's tries. An outage or our own bug doesn't use one up, but it still gets its own numbered attempt in the record."

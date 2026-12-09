@@ -57,6 +57,13 @@ class RunEnded(EventBase):
     next_action: str | None = None  # set when the run ended for a reason only a person can fix (D-028)
 
 
+class RunResumed(EventBase):
+    """`main.py resume` picked the run up again (D-029, D-033)."""
+
+    type: Literal["run_resumed"] = "run_resumed"
+    found: str                   # what the log showed, e.g. "T2 attempt 1 was in progress; its submit is in the log"
+
+
 class HarnessError(EventBase):
     """A bug in our own code (D-028): logged with its traceback, never charged to the expert."""
 
@@ -117,8 +124,9 @@ class AttemptEnded(EventBase):
     type: Literal["attempt_ended"] = "attempt_ended"
     task_id: str
     attempt: int
-    # D-004, D-028: api_unavailable = retries ran out; api_rejected = the API refused the request
-    ended_by: Literal["submitted", "turn_limit", "timeout", "api_unavailable", "api_rejected"]
+    # D-004, D-028: api_unavailable = retries ran out; api_rejected = the API refused the request.
+    # interrupted = the process died mid-attempt, logged by resume (D-029).
+    ended_by: Literal["submitted", "turn_limit", "timeout", "interrupted", "api_unavailable", "api_rejected"]
     turns_used: int
     elapsed_s: float
     output_ref: str | None = None  # where the produced work is, e.g. "workspace/api.py"
@@ -215,6 +223,7 @@ class ApiRetry(EventBase):
 Event = Annotated[
     RunStarted
     | RunEnded
+    | RunResumed
     | HarnessError
     | TaskCreated
     | TaskAccepted
@@ -285,10 +294,15 @@ class ReplayError(Exception):
     pass
 
 
+# D-034: attempts cut short by something outside the expert's work don't count toward the limit.
+UNCHARGED = {"api_unavailable", "api_rejected", "harness_error"}
+
+
 class AttemptState(BaseModel):
     n: int
     expert: str
     brief: str
+    started_at: datetime | None = None
     faults: list[FaultInjected] = []
     steps: list[ModelTurn | ToolCall | NudgeSent | ApiRetry] = []
     tests: TestsWritten | None = None       # test-writer attempts only
@@ -299,6 +313,17 @@ class AttemptState(BaseModel):
     error: str | None = None
     traceback: str | None = None
     audit: AuditCompleted | None = None
+
+    @property
+    def charged(self) -> bool:
+        """Counts toward the attempt limit (D-034). A running attempt counts: it's the expert's."""
+        return self.ended_by not in UNCHARGED
+
+    @property
+    def submission(self) -> dict | None:
+        """The input of this attempt's submit call, read from the log (D-029)."""
+        calls = [s for s in self.steps if isinstance(s, ToolCall) and s.tool == "submit"]
+        return calls[-1].input if calls else None
 
 
 class TaskState(BaseModel):
@@ -324,6 +349,7 @@ class RunState(BaseModel):
     reason: str | None = None
     next_action: str | None = None
     harness_errors: list[HarnessError] = []
+    resumes: list[RunResumed] = []
     tasks: dict[str, TaskState] = {}        # insertion order = creation order
 
 
@@ -359,6 +385,9 @@ def replay(events: list[Event]) -> RunState:
                 raise ReplayError("run_started appears twice")
             case RunEnded():
                 run.status, run.reason, run.next_action = e.status, e.reason, e.next_action
+            case RunResumed():
+                run.status, run.reason, run.next_action = "running", None, None
+                run.resumes.append(e)
             case HarnessError():
                 run.harness_errors.append(e)
                 if e.task_id is not None and e.attempt is not None:
@@ -375,7 +404,7 @@ def replay(events: list[Event]) -> RunState:
             case AttemptStarted():
                 t = task(e.task_id)
                 t.status = "running"
-                t.attempts.append(AttemptState(n=e.attempt, expert=e.expert, brief=e.brief))
+                t.attempts.append(AttemptState(n=e.attempt, expert=e.expert, brief=e.brief, started_at=e.ts))
             case FaultInjected():
                 attempt(e.task_id, e.attempt).faults.append(e)
             case ModelTurn() | ToolCall() | NudgeSent() | ApiRetry():

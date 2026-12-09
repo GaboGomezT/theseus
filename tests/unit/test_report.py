@@ -46,3 +46,24 @@ def test_report_shows_run_next_action_harness_errors_retries_and_tool_tracebacks
     assert "[turn 3] API RETRY 1 after OverloadedError: 529; waited 2s" in detailed
     assert "      ! FileNotFoundError: x" in detailed
     assert "      ! anthropic.OverloadedError: 529" in detailed
+
+
+def test_report_shows_resumes_and_attempts_that_dont_count():  # D-029, D-034
+    events = run1_events()[:9] + [
+        ev.AttemptEnded(run_id=R, task_id="T2", attempt=1, ended_by="api_unavailable", turns_used=1, elapsed_s=1,
+                        error="OverloadedError: 529"),
+        ev.RunEnded(run_id=R, status="interrupted", reason="api down", next_action="resume"),
+        ev.RunResumed(run_id=R, found="the run had ended interrupted: api down"),
+    ]
+    text = render_run(replay(events))
+    assert "RESUMED: the run had ended interrupted: api down" in text
+    assert "Attempt 1/3 · implementer · api_unavailable · not counted" in text
+
+
+def test_report_shows_an_unfinished_attempt_by_what_its_steps_say():  # D-029
+    events = run1_events()[:12] + [  # T2 attempt 1: one model turn, one edit, then the process died
+        ev.ToolCall(run_id=R, task_id="T2", attempt=1, turn=1, tool="submit", input={"files": ["a.py"]},
+                    result="Submission received.", is_error=False, duration_s=0),
+    ]
+    text = render_run(replay(events))
+    assert "Attempt 1/3 · implementer · UNFINISHED (submit logged) · 1 turn so far" in text

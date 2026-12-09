@@ -16,6 +16,14 @@ def connection_error():
     return anthropic.APIConnectionError(request=_REQUEST)
 
 
+class SimulatedCrash(BaseException):
+    """Stands in for a killed process: not an Exception, so no handler in the harness catches it."""
+
+
+def crash():
+    raise SimulatedCrash()
+
+
 def tool_use(name, input, id="tu"):
     return NS(type="tool_use", name=name, input=input, id=id)
 
@@ -45,6 +53,6 @@ class FakeClient:
         # Snapshot: the loop keeps appending to the same conversation list after this call.
         self.requests.append({**kwargs, "messages": list(kwargs["messages"])})
         item = next(self.script)
-        if isinstance(item, Exception):
+        if isinstance(item, BaseException):
             raise item
         return item

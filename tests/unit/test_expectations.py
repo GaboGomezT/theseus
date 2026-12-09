@@ -3,7 +3,9 @@
 from harness.orchestrator import Orchestrator, Scenario
 from tests.scenarios.expectations import check
 from tests.scenarios.filter_orders import scenario as filter_orders
-from tests.unit.fakes import FakeClient, reply, tool_use
+import pytest
+
+from tests.unit.fakes import FakeClient, SimulatedCrash, crash, reply, tool_use
 from tests.unit.test_orchestrator import C5_TEST, CORRECT, MISSES_C2, RAISES, SUITE, submit, write_and_submit
 
 EXPECTED = {v: filter_orders.VARIANTS[v]["expected"] for v in filter_orders.VARIANTS}
@@ -69,3 +71,18 @@ def test_a_fault_that_never_fired_is_flagged(tmp_path):
         "fault tool-exception never fired", "no tool error logged with a traceback mentioning InjectedToolError"]
     assert check(state, EXPECTED["api-error"]) == [
         "fault api-error never fired", "no API retry logged with a traceback for OverloadedError"]
+
+
+def test_crash_as_designed_matches_its_expectation(tmp_path):
+    scenario = Scenario.load(filter_orders, "crash")
+    script = write_and_submit("test_orders.py", SUITE) + write_and_submit("filter_orders.py", CORRECT, summary="")
+    with pytest.raises(SimulatedCrash):
+        Orchestrator(FakeClient(script), scenario, runs_root=tmp_path, run_id="r", crash=crash).run()
+    state = Orchestrator(FakeClient([]), scenario, runs_root=tmp_path, run_id="r", crash=crash).resume()
+    assert check(state, EXPECTED["crash"]) == []
+
+
+def test_a_run_that_was_never_resumed_is_flagged(tmp_path):
+    script = write_and_submit("test_orders.py", SUITE) + write_and_submit("filter_orders.py", CORRECT, summary="")
+    state = fake_run(tmp_path, "retry", script)
+    assert check(state, EXPECTED["crash"]) == ["fault crash-after-submit never fired", "the run was never resumed"]
