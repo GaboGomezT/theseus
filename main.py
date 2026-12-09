@@ -3,6 +3,7 @@
     uv run --env-file .env main.py run filter_orders retry        # run a scenario variant (real model)
     uv run --env-file .env main.py resume runs/<run_id>           # continue a run that died or was halted (D-029)
     uv run main.py show runs/<run_id> [--steps]                   # readable record of a run
+    uv run main.py show runs/<run_id> --expert implementer         # one expert's log trail (D-031)
 
 The interactive single-agent chat that used to live here was the starting point for the
 harness; its tools and loop now live in harness/tools.py and harness/agent_loop.py.
@@ -19,7 +20,7 @@ import anthropic
 from harness.agent_loop import Limits
 from harness.events import EventLog, ReplayError, replay
 from harness.orchestrator import NotResumable, Orchestrator, Scenario
-from harness.report import render_run
+from harness.report import render_run, render_trail
 from tests.scenarios.expectations import check
 
 
@@ -74,8 +75,15 @@ def cmd_resume(args) -> int:
 
 def cmd_show(args) -> int:
     run_dir = Path(args.run_dir)
-    state = replay(EventLog(run_dir, run_id=run_dir.name).read())
-    print(render_run(state, show_steps=args.steps))
+    events = EventLog(run_dir, run_id=run_dir.name).read()
+    if args.expert:  # D-031: one expert's log trail, straight from the event log
+        try:
+            print(render_trail(events, args.expert))
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
+        return 0
+    print(render_run(replay(events), show_steps=args.steps))
     return 0
 
 
@@ -98,6 +106,7 @@ def main() -> int:
     show = sub.add_parser("show", help="print the readable record of a finished run")
     show.add_argument("run_dir", help="e.g. runs/run-20261208-153000-filter_orders-retry")
     show.add_argument("--steps", action="store_true", help="list every model turn and tool call")
+    show.add_argument("--expert", metavar="ROLE", help="one expert's log trail, e.g. implementer or test_writer")
     show.set_defaults(func=cmd_show)
 
     args = parser.parse_args()

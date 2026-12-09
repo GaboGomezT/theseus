@@ -1,7 +1,9 @@
 """Readable run report (chunk 4): shows what M1's record must show."""
 
 from harness.events import replay
-from harness.report import render_run
+import pytest
+
+from harness.report import render_run, render_trail
 from harness import events as ev
 from tests.unit.test_events import R, run1_events
 
@@ -67,3 +69,45 @@ def test_report_shows_an_unfinished_attempt_by_what_its_steps_say():  # D-029
     ]
     text = render_run(replay(events))
     assert "Attempt 1/3 · implementer · UNFINISHED (submit logged) · 1 turn so far" in text
+
+
+# ---------- Per-expert log trail (D-031) ----------
+
+
+def numbered(events):
+    return [e.model_copy(update={"seq": i}) for i, e in enumerate(events, 1)]
+
+
+def test_trail_keeps_only_that_experts_events_in_order_each_labelled():
+    events = numbered(run1_events())
+    trail = render_trail(events, "implementer").splitlines()
+    assert trail[0] == "Log trail · implementer · run r1 (filter_orders) · tasks T2"
+    body = [line.split(maxsplit=2)[2] for line in trail[1:]]  # drop "#seq time"
+    assert body[0].startswith("T2/a1       attempt started")
+    assert body[1].startswith("T2/a1       ⚠ FAULT drop-criterion: C2 removed")
+    assert body[2].startswith("T2/a1/t1    model (tool_use")
+    assert body[3].startswith("T2/a1/t1    tool edit_file ok")
+    assert "T2/a1       audit: reject, failed C2" in body
+    assert body[-2] == "T2/a2       task accepted: accepted on attempt 2/3"
+    assert body[-1] == "run         run ended completed: all tasks accepted"
+    assert not any("T1" in line for line in body)
+
+
+def test_trail_prints_tracebacks_under_their_lines():
+    events = numbered(run1_events()[:12] + [
+        ev.ToolCall(run_id=R, task_id="T2", attempt=1, turn=2, tool="read_file", input={}, result="FileNotFoundError: x",
+                    is_error=True, duration_s=0.1, traceback="Traceback (most recent call last):\nFileNotFoundError: x"),
+        ev.ApiRetry(run_id=R, task_id="T2", attempt=1, turn=3, retry=1, error="OverloadedError: 529", wait_s=2,
+                    traceback="Traceback (most recent call last):\nanthropic.OverloadedError: 529"),
+        ev.HarnessError(run_id=R, task_id="T2", attempt=1, traceback="Traceback (most recent call last):\nKeyError: 'x'"),
+    ])
+    trail = render_trail(events, "implementer")
+    assert "tool read_file ERROR" in trail and "      ! FileNotFoundError: x" in trail
+    assert "API retry 1 after OverloadedError: 529; waiting 2s" in trail
+    assert "      ! anthropic.OverloadedError: 529" in trail
+    assert "HARNESS ERROR" in trail and "      ! KeyError: 'x'" in trail
+
+
+def test_trail_rejects_an_unknown_role():
+    with pytest.raises(ValueError, match="choose from implementer, test_writer"):
+        render_trail(numbered(run1_events()), "planner")

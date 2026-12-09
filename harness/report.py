@@ -11,6 +11,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from harness import events as ev
 from harness.events import ApiRetry, AttemptState, EventLog, ModelTurn, NudgeSent, RunState, TaskState, replay
 
 
@@ -117,6 +118,76 @@ def render_run(run: RunState, show_steps: bool = False) -> str:
         lines.append("")
         lines.append("─" * 72)
         lines.extend(render_task(t, run.max_attempts, show_steps))
+    return "\n".join(lines)
+
+
+# ---------- One expert's log trail (D-031) ----------
+
+
+def _trail_line(e) -> tuple[str, str | None]:
+    """What one event says in an expert's trail, and the traceback to print under it, if any."""
+    match e:
+        case ev.AttemptStarted():
+            return f"attempt started; brief {len(e.brief)} chars", None
+        case ev.FaultInjected():
+            return f"⚠ FAULT {e.fault}: {e.detail}", None
+        case ev.ModelTurn():
+            text = e.text.strip().replace("\n", " ")
+            return (f"model ({e.stop_reason}, {e.duration_s:.1f}s, {e.input_tokens}→{e.output_tokens} tokens)"
+                    + (f": {text[:100]}" if text else "")), None
+        case ev.ToolCall():
+            flag = "ERROR" if e.is_error else "ok"
+            return f"tool {e.tool} {flag} ({e.duration_s:.2f}s): {e.result[:100]!r}", e.traceback
+        case ev.NudgeSent():
+            return "nudge: no tool call, sent back to work", None
+        case ev.ApiRetry():
+            return f"API retry {e.retry} after {e.error[:100]}; waiting {e.wait_s:.0f}s", e.traceback
+        case ev.TestsWritten():
+            return f"tests written: {len(e.tests)} in {', '.join(e.files)}", None
+        case ev.AttemptEnded():
+            error = f": {e.error}" if e.error else ""
+            return f"attempt ended: {e.ended_by} ({e.turns_used} turns, {e.elapsed_s:.1f}s){error}", e.traceback
+        case ev.AuditCompleted():
+            failed = f", failed {', '.join(e.failed_criteria)}" if e.failed_criteria else ""
+            return f"audit: {e.verdict}{failed}", None
+        case ev.TaskAccepted():
+            return f"task accepted: {e.reason}", None
+        case ev.TaskStopped():
+            return f"task stopped: {e.reason} | next action: {e.next_action}", None
+        case ev.HarnessError():
+            return "HARNESS ERROR", e.traceback
+        case ev.RunResumed():
+            return f"run resumed: {e.found}", None
+        case ev.RunEnded():
+            return f"run ended {e.status}: {e.reason}", None
+    return e.type, None
+
+
+def render_trail(events: list, role: str) -> str:
+    """Every event of one expert's tasks, in the order they happened, each labelled with its
+    run, task, attempt and turn. Run-level resumes and endings are kept, since they explain gaps."""
+    experts = {e.task_id: e.expert for e in events if isinstance(e, ev.TaskCreated)}
+    roles = sorted(set(experts.values()))
+    if role not in roles:
+        raise ValueError(f"no expert {role!r} in this run; choose from {', '.join(roles)}")
+    mine = {task for task, expert in experts.items() if expert == role}
+
+    run = events[0]
+    lines = [f"Log trail · {role} · run {run.run_id} ({run.scenario}) · tasks {', '.join(sorted(mine))}"]
+    for e in events:
+        task = getattr(e, "task_id", None)
+        if isinstance(e, ev.RunResumed | ev.RunEnded):
+            label = "run"
+        elif task in mine and not isinstance(e, ev.TaskCreated):
+            attempt = getattr(e, "attempt", None)
+            turn = getattr(e, "turn", None)
+            label = task + (f"/a{attempt}" if attempt else "") + (f"/t{turn}" if turn else "")
+        else:
+            continue
+        text, tb = _trail_line(e)
+        lines.append(f"#{e.seq:<4} {e.ts:%H:%M:%S} {label:<11} {text}")
+        if tb:
+            lines.append(_indent(tb.rstrip(), "      ! "))
     return "\n".join(lines)
 
 
