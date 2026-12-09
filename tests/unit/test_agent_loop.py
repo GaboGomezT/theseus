@@ -3,10 +3,12 @@
 import anthropic
 import pytest
 
-from harness.agent_loop import AttemptContext, ExpertConfig, Limits, run_attempt
+from harness.agent_loop import (REMOVE_WEB_SEARCH, TOOL_CHANGES_BETA, AttemptContext, ExpertConfig, Limits,
+                                 run_attempt)
 from harness.events import EventLog
 from harness.tools import Toolbox
-from tests.unit.fakes import FakeClient, api_error, connection_error, reply, text_reply, tool_use
+from tests.unit.fakes import (FakeClient, api_error, connection_error, paused, reply, search_failed, searched,
+                              text_reply, tool_use)
 
 SUBMIT = {"name": "submit", "description": "hand in", "input_schema": {"type": "object"}}
 
@@ -16,10 +18,10 @@ def attempt(tmp_path):
     """Run one attempt against a fake model; returns (result, events, client)."""
     (tmp_path / "workspace").mkdir()
 
-    def go(script, limits=Limits()):
+    def go(script, limits=Limits(), search_cap=0):
         client = FakeClient(script)
         log = EventLog(tmp_path / "run", "r1")
-        expert = ExpertConfig(system_prompt="sys", submit_definition=SUBMIT)
+        expert = ExpertConfig(system_prompt="sys", submit_definition=SUBMIT, web_search_cap=search_cap)
         toolbox = Toolbox(tmp_path / "workspace", ["edit_file", "run_python", "read_file"])
         client.slept = []  # waits between API retries, recorded instead of slept
         result = run_attempt(client, AttemptContext(log, "r1", "T2", 1), expert, toolbox, "the brief", limits,
@@ -208,3 +210,88 @@ def test_a_fetched_page_is_logged_before_its_tool_call(tmp_path, monkeypatch):
     events = log.read()
     assert [e.type for e in events[:3]] == ["model_turn", "web_fetched", "tool_call"]
     assert (events[1].url, events[1].sha256, events[1].task_id) == ("https://example.com", "abc123", "T1")
+
+
+# ---------- Web search, capped per attempt (D-044) ----------
+
+
+def test_without_a_cap_there_is_no_web_search_and_no_beta(attempt):
+    _, _, client = attempt([reply(tool_use("submit", {}))])
+    assert "web_search" not in [t["name"] for t in client.requests[0]["tools"]]
+    assert "betas" not in client.requests[0]
+
+
+def test_search_is_declared_once_with_the_cap_as_the_providers_limit(attempt):
+    _, _, client = attempt([reply(*searched("q1")), reply(tool_use("submit", {}))], search_cap=5)
+    search = [t for t in client.requests[0]["tools"] if t["name"] == "web_search"]
+    assert search == [{"type": "web_search_20250305", "name": "web_search", "max_uses": 5}]
+    assert client.requests[0]["betas"] == [TOOL_CHANGES_BETA]
+    assert client.requests[0]["tools"] == client.requests[1]["tools"]
+
+
+def test_each_search_is_logged_with_its_query_and_result_urls(attempt):
+    _, events, _ = attempt([reply(*searched("order codes", urls=("https://a.io", "https://b.io"))),
+                            reply(tool_use("submit", {}))], search_cap=5)
+    search = next(e for e in events if e.type == "tool_call" and e.tool == "web_search")
+    assert search.input == {"query": "order codes"}
+    assert search.result == "2 results: https://a.io, https://b.io"
+    assert not search.is_error
+
+
+def test_reaching_the_cap_removes_search_with_an_appended_message_not_a_tools_edit(attempt):
+    script = [reply(*searched("q1", id="s1"), tool_use("read_file", {"path": "x"}, id="t1")),
+              reply(*searched("q2", id="s2"), tool_use("read_file", {"path": "x"}, id="t2")),
+              reply(tool_use("read_file", {"path": "x"}, id="t3")),
+              reply(tool_use("submit", {}))]
+    _, events, client = attempt(script, search_cap=2)
+    after_cap = client.requests[2]["messages"]
+    assert after_cap[-1] == REMOVE_WEB_SEARCH            # last, so it sits right before the next reply
+    assert REMOVE_WEB_SEARCH not in client.requests[1]["messages"]
+    assert client.requests[3]["messages"].count(REMOVE_WEB_SEARCH) == 1  # appended once
+    assert all(r["tools"] == client.requests[0]["tools"] for r in client.requests)
+    removed = [e for e in events if e.type == "tool_removed"]
+    assert len(removed) == 1 and removed[0].turn == 2 and "2/2" in removed[0].reason
+
+
+def test_a_failed_search_is_logged_as_an_error_and_not_counted(attempt):
+    script = [reply(*search_failed("q1"), tool_use("read_file", {"path": "x"})),
+              reply(tool_use("submit", {}))]
+    _, events, client = attempt(script, search_cap=1)
+    search = next(e for e in events if e.type == "tool_call" and e.tool == "web_search")
+    assert search.is_error and "max_uses_exceeded" in search.result
+    assert REMOVE_WEB_SEARCH not in client.requests[1]["messages"]
+    assert not any(e.type == "tool_removed" for e in events)
+
+
+def test_a_paused_turn_is_sent_back_as_is_without_a_nudge(attempt):
+    _, events, client = attempt([paused(*searched("q1")), reply(tool_use("submit", {}))], search_cap=5)
+    resumed = client.requests[1]["messages"]
+    assert resumed[-1]["role"] == "assistant"            # no user message added after the pause
+    assert not any(e.type == "nudge_sent" for e in events)
+
+
+def test_search_is_not_removed_while_the_server_is_paused(attempt):
+    script = [paused(*searched("q1")), reply(tool_use("read_file", {"path": "x"})), reply(tool_use("submit", {}))]
+    _, events, client = attempt(script, search_cap=1)
+    assert REMOVE_WEB_SEARCH not in client.requests[1]["messages"]
+    assert client.requests[2]["messages"][-1] == REMOVE_WEB_SEARCH
+    assert [e.turn for e in events if e.type == "tool_removed"] == [2]
+
+
+def test_a_search_result_after_a_pause_is_logged_with_its_query(attempt):
+    call, result = searched("order codes")
+    _, events, _ = attempt([paused(call), reply(result, tool_use("submit", {}))], search_cap=5)
+    search = next(e for e in events if e.type == "tool_call" and e.tool == "web_search")
+    assert search.input == {"query": "order codes"} and search.turn == 2
+
+
+def test_after_a_nudge_our_count_still_removes_search_at_the_cap(attempt):
+    # A nudge is a plain user message, which resets the provider's own count: only ours holds.
+    script = [reply(*searched("q1", id="s1"), tool_use("read_file", {"path": "x"})),
+              text_reply("thinking out loud"),
+              reply(*searched("q2", id="s2"), tool_use("read_file", {"path": "x"})),
+              reply(tool_use("submit", {}))]
+    _, events, client = attempt(script, search_cap=2)
+    assert client.requests[2]["messages"][-1]["content"].startswith("You haven't called submit")
+    assert client.requests[3]["messages"][-1] == REMOVE_WEB_SEARCH
+    assert [e.turn for e in events if e.type == "tool_removed"] == [3]

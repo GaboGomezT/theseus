@@ -3,7 +3,7 @@
 import pytest
 
 from harness.artifacts import (
-    Finding, Prd, Requirement, Research, Source, Spec, SpecCriterion, Unit,
+    Finding, Plan, Prd, Requirement, Research, ScopeItem, Source, Spec, SpecCriterion, Unit,
     audit_prd, audit_research, audit_spec,
 )
 
@@ -17,8 +17,14 @@ def orders(tmp_path):
     return path
 
 
-def research(*findings: Finding) -> Research:
-    return Research(findings=list(findings), plan="Build a filter over orders.json.")
+def scope(id="S1", cites=("F1",)) -> ScopeItem:
+    return ScopeItem(id=id, text="filter orders by status", cites=list(cites))
+
+
+def research(*findings: Finding, in_scope=None, out_of_scope=()) -> Research:
+    plan = Plan(goal="Filter orders.", in_scope=[scope()] if in_scope is None else list(in_scope),
+                out_of_scope=list(out_of_scope), open_questions=[])
+    return Research(findings=list(findings), plan=plan)
 
 
 def finding(id="F1", location="orders.json", excerpt='"status": "P"') -> Finding:
@@ -29,8 +35,8 @@ def prd(*reqs: Requirement) -> Prd:
     return Prd(requirements=list(reqs))
 
 
-def req(id="R1", cites=("F1",)) -> Requirement:
-    return Requirement(id=id, text="paid matches legacy P", cites=list(cites))
+def req(id="R1", cites=("S1",)) -> Requirement:
+    return Requirement(id=id, text="paid matches legacy P", cites=list(cites), rationale="orders use code P")
 
 
 def unit(id="U1", module="orders_api", function="filter_orders", criteria=None) -> Unit:
@@ -96,21 +102,54 @@ def test_url_never_fetched_is_rejected(orders, snapshot):
     assert f"V3: F1 cites '{other}', which was not fetched during this run" in result.evidence
 
 
-# ---------- PRD: V1, V2 ----------
+def test_scope_items_cite_real_findings_but_may_cite_none(orders):
+    plan_ok = research(finding(), in_scope=[scope(cites=[])], out_of_scope=[scope("S2", cites=["F1"])])
+    assert audit_research(plan_ok, [orders], {}).verdict == "accept"
+    bad = research(finding(), in_scope=[scope(cites=["F7"])])
+    assert "V2: S1 cites F7, which is not in the findings" in audit_research(bad, [orders], {}).evidence
 
 
-def test_prd_citing_known_findings_is_accepted(orders):
+def test_scope_ids_are_unique_across_in_and_out_of_scope(orders):
+    result = audit_research(research(finding(), out_of_scope=[scope("S1")]), [orders], {})
+    assert "V1: S1 is used more than once" in result.evidence
+
+
+def test_plan_needs_something_in_scope(orders):
+    result = audit_research(research(finding(), in_scope=[]), [orders], {})
+    assert "V1: the plan has nothing in scope" in result.evidence
+
+
+# ---------- PRD: V1, V2, V6 ----------
+
+
+def test_prd_covering_the_scope_is_accepted():
     assert audit_prd(prd(req()), research(finding())).verdict == "accept"
 
 
-def test_prd_citing_unknown_finding_is_rejected():
-    result = audit_prd(prd(req(cites=["F9"])), research(finding()))
-    assert "V2: R1 cites F9, which is not in the findings" in result.evidence
+def test_analyst_may_add_a_requirement_backed_by_a_finding():  # D-043
+    assert audit_prd(prd(req(), req("R2", cites=["F1"])), research(finding())).verdict == "accept"
+
+
+def test_requirement_citing_unknown_id_is_rejected():
+    result = audit_prd(prd(req(), req("R2", cites=["F9"])), research(finding()))
+    assert "V2: R2 cites F9, which is not in the in-scope items or findings" in result.evidence
+
+
+def test_requirement_may_not_cite_an_out_of_scope_item():
+    result = audit_prd(prd(req(), req("R2", cites=["S2"])), research(finding(), out_of_scope=[scope("S2")]))
+    assert "V2: R2 cites S2, which is not in the in-scope items or findings" in result.evidence
 
 
 def test_requirement_must_cite_something():
-    result = audit_prd(prd(req(cites=[])), research(finding()))
-    assert "V2: R1 cites no findings" in result.evidence
+    result = audit_prd(prd(req(), req("R2", cites=[])), research(finding()))
+    assert "V2: R2 cites no in-scope items or findings" in result.evidence
+
+
+def test_dropped_scope_item_is_named():  # V6: the D-043 guarantee
+    two = research(finding(), in_scope=[scope("S1"), scope("S2")])
+    result = audit_prd(prd(req()), two)
+    assert result.verdict == "reject"
+    assert any(e.startswith("V6: S2 is not covered") for e in result.evidence)
 
 
 # ---------- Spec: V1, V2, V4, V5 ----------

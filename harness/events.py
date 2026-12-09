@@ -229,6 +229,17 @@ class WebFetched(EventBase):
     sha256: str                  # of the stored text; also the snapshot's file name
 
 
+class ToolRemoved(EventBase):
+    """A tool was taken away for the rest of the attempt, e.g. web search after its cap (D-044)."""
+
+    type: Literal["tool_removed"] = "tool_removed"
+    task_id: str
+    attempt: int
+    turn: int                    # the turn after which it stopped being offered
+    tool: str
+    reason: str
+
+
 class NudgeSent(EventBase):
     """The model replied without calling a tool, so the harness sent it back to work (D-021)."""
 
@@ -275,7 +286,8 @@ Event = Annotated[
     | ApiRetry
     | ToolStarted
     | ToolRolledBack
-    | WebFetched,
+    | WebFetched
+    | ToolRemoved,
     Field(discriminator="type"),
 ]
 
@@ -343,7 +355,8 @@ class AttemptState(BaseModel):
     brief: str
     started_at: datetime | None = None
     faults: list[FaultInjected] = []
-    steps: list[ModelTurn | ToolCall | NudgeSent | ApiRetry | ToolStarted | ToolRolledBack | WebFetched] = []
+    steps: list[ModelTurn | ToolCall | NudgeSent | ApiRetry | ToolStarted | ToolRolledBack | WebFetched
+                | ToolRemoved] = []
     tests: TestsWritten | None = None       # test-writer attempts only
     ended_by: str | None = None             # None while running; "harness_error" if our code failed (D-028)
     turns_used: int = 0
@@ -456,7 +469,8 @@ def replay(events: list[Event]) -> RunState:
                 t.attempts.append(AttemptState(n=e.attempt, expert=e.expert, brief=e.brief, started_at=e.ts))
             case FaultInjected():
                 attempt(e.task_id, e.attempt).faults.append(e)
-            case ModelTurn() | ToolCall() | NudgeSent() | ApiRetry() | ToolStarted() | ToolRolledBack() | WebFetched():
+            case (ModelTurn() | ToolCall() | NudgeSent() | ApiRetry() | ToolStarted() | ToolRolledBack() | WebFetched()
+                  | ToolRemoved()):
                 attempt(e.task_id, e.attempt).steps.append(e)
             case TestsWritten():
                 attempt(e.task_id, e.attempt).tests = e

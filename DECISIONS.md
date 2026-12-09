@@ -944,3 +944,89 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** Snapshots may include page boilerplate. That only affects how readable excerpts are; V3 checks against the same text the researcher read, so it stays exact.
 
 **Defense:** "The model reads exactly the text we store, so a quote is either in it or not. A nicer extractor would make pages easier to read, not the check more correct."
+
+## D-042: The researcher's plan is a structured scope plan
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A1, A3
+- **Status:** Accepted
+
+**Question:** The plan can't schedule tasks (D-037). What is it, so the product analyst can build the PRD on it?
+
+**Options considered:**
+- (a) Free text: one `plan` string with the approach (pros: simplest, already in D-038's schema / cons: nothing can check it; "Planning" is a paragraph)
+- (b) A structured scope plan: `goal` (the task restated), `in_scope[]` and `out_of_scope[]` (items citing findings where they apply) and `open_questions[]` (what the inputs don't settle) (pros: Planning is a real, checkable artifact; open questions are a hook for M6 / cons: a bigger schema; without a rule the analyst can still ignore it)
+- (c) Findings only, no plan; the analyst plans while writing the PRD (pros: smallest expert / cons: contradicts D-036's defense that the researcher plans because it holds the context)
+
+**Decision:** (b). This replaces D-038's free-text `plan` field.
+
+**Rationale:** The owner chose (b).
+
+**Consequences:** The researcher's hand-in is findings plus a scope plan. Whether the PRD must cover every in-scope item (a rule V6, in the style of V5) is decided separately.
+
+**Defense:** "Planning produces something the next expert builds on and the record can check: what's in scope, what's out, and what the inputs leave open."
+
+## D-043: The PRD covers the whole scope (V6), the analyst may add requirements, and a review gate waits for M6
+- **Date:** 2026-12-09
+- **Milestone:** M3 (the person in the review comes in M6)
+- **Requirements:** A5, A6, A7
+- **Status:** Accepted
+
+**Question:** Should the PRD audit check that every in-scope item (D-042) is covered by a requirement (a rule V6), and how does the plan constrain the analyst?
+
+**Options considered:**
+- With V6: scope items get IDs `S…`, requirements cite them, and the trace is F → S → R → C (pros: "the plan shapes the PRD" is checked / cons: every requirement must trace to scope, so the analyst can't add one)
+- Without V6: requirements cite findings, F → R → C (pros: simpler / cons: the analyst can silently ignore scope)
+- The owner's option: V6 coverage, *and* the analyst may propose requirements of its own, *and* a person reviews the PRD before the architect writes the spec and splits the work. For the review in M3: (a) the run pauses as `awaiting_review` and a CLI `review` command approves or requests changes, or (b) the gate is designed now and auto-approved until M6
+
+**Decision:** The owner's option, with (b):
+- **V6:** every in-scope item is cited by at least one requirement.
+- Each requirement has `cites` and a `rationale`. It cites in-scope items, or, for a requirement the analyst adds itself, findings. Either way it cites at least one existing ID, so every addition rests on evidence.
+- The PRD is presented as a **draft PRD**, with no special section or marker for the analyst's own requirements.
+- **Review gate:** after the PRD passes its audit, the run passes through a review step before T3. In M3 the approval is logged automatically; M6 puts a person there through the orchestrator stream. A change request will go back to the analyst as feedback, in an attempt not charged to it (as in D-034).
+
+**Rationale:** "Can't we have an option where the audit checks that every in_scope item has a requirement but the analyst can also propose requirements. Its artifact (PRD) should be human reviewed before the architect creates the spec and splits up the work." On the gate: "B, because we only want to set up the review gate for M6." On marking: "The PRD shouldn't mark a special Proposed section, it should just be presented as a draft PRD."
+
+**Consequences:** The trace is F → S → R → C, with a requirement the analyst added linking straight to findings. A requirement citing an out-of-scope item fails V2. Until M6, the review step is a logged automatic approval, so M3 runs stay one command.
+
+**Defense:** "Nothing in scope can be lost between the plan and the PRD, but the analyst isn't a typist: it can add requirements, as long as each one rests on a finding. A person approves the draft PRD before the work is split, because that's the cheapest place to change your mind."
+
+## D-044: Web search is always available to the researcher, capped per attempt
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A1, A7
+- **Status:** Accepted
+
+**Question:** The researcher's tools are `read_file`, `list_files`, `fetch_url` and the provider's server-side web search (D-040). When is search available, and how much of it?
+
+**Options considered:**
+- (a) Always available, capped per attempt (e.g. 5 searches) (pros: simple, bounded cost / cons: a cap to choose)
+- (b) Only when the goal asks for web research, flagged by the scenario or prompt (pros: deterministic demos / cons: someone has to set the flag)
+- (c) Always available, bounded only by the turn and time limits of D-004 (pros: least code / cons: each search costs extra)
+
+**Decision:** (a).
+
+**Rationale:** The owner chose (a), "always available with a per-attempt cap".
+
+**Consequences:** The cap is counted by our code across the attempt's turns, since the provider's own limit resets on every user message (see the follow-up). Once it's reached, search is no longer offered for the rest of the attempt. The cap is a limit next to D-004's.
+
+**Follow-up (2026-12-09): how the cap is enforced, and its value.** Taking search out of the `tools` list mid-conversation would invalidate the earlier thinking blocks on `claude-sonnet-5-5` (a 400 on some accounts) and reset the prompt cache. The owner first chose to declare search once with `max_uses: 1` and, when our count reaches the cap, append the provider's `tool_removal` system message (beta `mid-conversation-tool-changes-2026-07-01`), with a default cap of **5 searches per attempt**.
+
+Probes against the real API then showed:
+- the `tool_removal` message works: after it, the model says search is unavailable and doesn't try;
+- `max_uses` is not per request: it counts every search until the next plain user message, so `max_uses: 1` meant one search per attempt;
+- a plain user message, such as our nudge (D-021), resets that count;
+- a system message can't stand in for the nudge (400: it can't follow an assistant reply that ends in text).
+
+Options considered then: (a) `max_uses: 5` plus our count and the removal at the cap; (b) `max_uses: 5` only (the cap becomes "5 between nudges"); (c) keep `max_uses: 1`. The owner chose (a): "max_uses 5 + removal".
+
+So the provider enforces the cap exactly while there's no nudge, and our removal enforces it across nudges. The total can only overshoot if the model fires several searches in parallel within one response right after a nudge, and that's logged. The cap is part of the expert's config, so a scenario can override it.
+
+Implementation details presented with the chunk:
+- the plain `web_search_20250305` (the newer version runs its filtering in a server-side container the loop would have to carry);
+- a `tool_removed` event;
+- failed searches don't count;
+- each `pause_turn` resume uses one of the 30 turns;
+- each search is logged as a tool call with its query and result URLs.
+
+**Defense:** "The researcher can always look things up, but an attempt can't spend without bound. The provider's limit resets on every user message, so the cap is ours, counted across the whole attempt, and search is withdrawn by an appended message, never by editing the tool list."

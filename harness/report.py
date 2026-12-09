@@ -13,7 +13,7 @@ from pathlib import Path
 
 from harness import events as ev
 from harness.events import (ApiRetry, AttemptState, EventLog, ModelTurn, NudgeSent, RunState, TaskState, ToolRolledBack,
-                            ToolStarted, WebFetched, replay)
+                            ToolRemoved, ToolStarted, WebFetched, replay)
 
 
 def _indent(text: str, prefix: str) -> str:
@@ -50,6 +50,8 @@ def render_attempt(a: AttemptState, max_attempts: int, show_steps: bool) -> list
                 lines.append(f"    ⟲ ROLLED BACK {s.path}: {s.detail}")
             elif isinstance(s, WebFetched):
                 lines.append(f"    [turn {s.turn}] fetched {s.url} → web/{s.sha256[:12]}….txt")
+            elif isinstance(s, ToolRemoved):
+                lines.append(f"    [turn {s.turn}] {s.tool} REMOVED: {s.reason}")
             elif isinstance(s, ApiRetry):
                 lines.append(f"    [turn {s.turn}] API RETRY {s.retry} after {s.error[:100]}; waited {s.wait_s:.0f}s")
                 if s.traceback:
@@ -152,6 +154,8 @@ def _trail_line(e) -> tuple[str, str | None]:
             return f"tool {e.tool} {flag} ({e.duration_s:.2f}s): {e.result[:100]!r}", e.traceback
         case ev.NudgeSent():
             return "nudge: no tool call, sent back to work", None
+        case ev.ToolRemoved():
+            return f"{e.tool} removed: {e.reason}", None
         case ev.ToolStarted():
             state = "absent" if e.before is None else f"{len(e.before)} chars"
             return f"tool {e.tool} about to write {e.path} (before: {state})", None

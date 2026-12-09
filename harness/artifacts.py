@@ -1,16 +1,18 @@
-"""The M3 artifacts and the rules that accept them (D-036, D-038, D-039).
+"""The M3 artifacts and the rules that accept them (D-036, D-038, D-039, D-042, D-043).
 
 Each upstream expert hands in a structured artifact through a strict `submit` (D-038):
-the researcher's findings and plan, the product analyst's requirements, the architect's
-units and criteria. IDs chain them: a requirement cites findings (F → R), a criterion
-cites requirements (R → C). The hand-in is the source of truth; Markdown is a view of it.
+the researcher's findings and scope plan, the product analyst's requirements, the architect's
+units and criteria. IDs chain them, F → S → R → C: a scope item cites findings, a requirement
+cites in-scope items (or, if the analyst added it, findings), a criterion cites requirements.
+The hand-in is the source of truth; Markdown is a view of it.
 
-Acceptance is deterministic (D-039):
-- V1 IDs are unique and carry the right prefix (F, R, U, C)
-- V2 every citation names an ID that exists upstream
+Acceptance is deterministic (D-039, D-043):
+- V1 IDs are unique and carry the right prefix (F, S, R, U, C)
+- V2 every citation names an ID that exists upstream (a requirement may not cite out-of-scope items)
 - V3 a finding's excerpt appears word for word in the file, or the snapshot of the page, it cites
 - V4 units have valid, unique module and function names, and at least one criterion each
 - V5 every requirement is cited by at least one criterion
+- V6 every in-scope item is cited by at least one requirement
 Whether a citation is *faithful* is a judgment, left to the LLM auditor in M5.
 """
 
@@ -40,17 +42,33 @@ class Finding(BaseModel):
     source: Source
 
 
+class ScopeItem(BaseModel):
+    id: str        # S1, S2, ... unique across in_scope and out_of_scope
+    text: str
+    cites: list[str]  # finding IDs, where they apply (may be empty)
+
+
+class Plan(BaseModel):
+    """The scope plan the analyst builds the PRD on (D-042)."""
+
+    goal: str                     # the task, restated
+    in_scope: list[ScopeItem]     # each must be covered by a requirement (V6)
+    out_of_scope: list[ScopeItem]
+    open_questions: list[str]     # what the inputs don't settle; a hook for M6
+
+
 class Research(BaseModel):
     """The researcher's hand-in: what it found, and the plan the analyst builds on."""
 
     findings: list[Finding]
-    plan: str
+    plan: Plan
 
 
 class Requirement(BaseModel):
     id: str        # R1, R2, ...
     text: str
-    cites: list[str]  # finding IDs
+    cites: list[str]  # in-scope item IDs, or finding IDs for a requirement the analyst added (D-043)
+    rationale: str
 
 
 class Prd(BaseModel):
@@ -92,11 +110,12 @@ def _check_ids(ids: list[str], prefix: str) -> list[str]:
     return problems
 
 
-def _check_cites(items: list[Requirement] | list[SpecCriterion], known: set[str], upstream: str) -> list[str]:
+def _check_cites(items: list[ScopeItem] | list[Requirement] | list[SpecCriterion], known: set[str], upstream: str,
+                 optional: bool = False) -> list[str]:
     """V2: every item cites at least one upstream ID, and only IDs that exist."""
     problems = []
     for item in items:
-        if not item.cites:
+        if not item.cites and not optional:
             problems.append(f"V2: {item.id} cites no {upstream}")
         for c in item.cites:
             if c not in known:
@@ -106,7 +125,7 @@ def _check_cites(items: list[Requirement] | list[SpecCriterion], known: set[str]
 
 def _result(problems: list[str], what: str) -> AuditResult:
     if not problems:
-        return AuditResult(verdict="accept", evidence=[f"OK {what}: V1–V5 rules pass"])
+        return AuditResult(verdict="accept", evidence=[f"OK {what}: every rule passes"])
     return AuditResult(
         verdict="reject",
         evidence=problems,
@@ -129,14 +148,19 @@ def web_snapshots(run: RunState, web_dir: Path) -> dict[str, list[Path]]:
 
 
 def audit_research(research: Research, input_files: list[Path], snapshots: dict[str, list[Path]]) -> AuditResult:
-    """V1 and V3: findings have valid IDs, and each excerpt is really in the file or page it cites.
+    """V1–V3 on findings and the scope plan; V3: each excerpt is really in the file or page it cites.
 
     `snapshots` maps each URL fetched during the run to the stored text of that page (D-040):
     a web excerpt is checked against what the researcher read, never against the live site.
     """
-    problems = _check_ids([f.id for f in research.findings], "F")
+    plan = research.plan
+    scope = plan.in_scope + plan.out_of_scope
+    problems = _check_ids([f.id for f in research.findings], "F") + _check_ids([i.id for i in scope], "S")
     if not research.findings:
         problems.append("V1: no findings were handed in")
+    if not plan.in_scope:
+        problems.append("V1: the plan has nothing in scope")
+    problems += _check_cites(scope, {f.id for f in research.findings}, "findings", optional=True)
     files = {p.name: p for p in input_files}
     for f in research.findings:
         where = f.source.location
@@ -152,11 +176,19 @@ def audit_research(research: Research, input_files: list[Path], snapshots: dict[
 
 
 def audit_prd(prd: Prd, research: Research) -> AuditResult:
-    """V1 and V2: requirements have valid IDs and cite findings that exist."""
+    """V1, V2 and V6: requirements have valid IDs, cite in-scope items or findings, and cover the scope."""
     problems = _check_ids([r.id for r in prd.requirements], "R")
     if not prd.requirements:
         problems.append("V1: no requirements were handed in")
-    problems += _check_cites(prd.requirements, {f.id for f in research.findings}, "findings")
+    in_scope = {i.id for i in research.plan.in_scope}
+    problems += _check_cites(prd.requirements, in_scope | {f.id for f in research.findings},
+                             "in-scope items or findings")
+
+    # V6: nothing in scope disappears between the plan and the PRD
+    cited = {c for r in prd.requirements for c in r.cites}
+    for item in research.plan.in_scope:
+        if item.id not in cited:
+            problems.append(f"V6: {item.id} is not covered by any requirement ({item.text})")
     return _result(problems, "PRD")
 
 

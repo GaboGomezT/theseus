@@ -111,3 +111,17 @@ def test_trail_prints_tracebacks_under_their_lines():
 def test_trail_rejects_an_unknown_role():
     with pytest.raises(ValueError, match="choose from implementer, test_writer"):
         render_trail(numbered(run1_events()), "planner")
+
+
+def test_report_and_trail_show_when_web_search_was_removed():  # D-044
+    events = run1_events()[:12] + [
+        ev.ToolCall(run_id=R, task_id="T2", attempt=1, turn=2, tool="web_search", input={"query": "q"},
+                    result="1 results: https://a.io", is_error=False, duration_s=0.0),
+        ev.ToolRemoved(run_id=R, task_id="T2", attempt=1, turn=2, tool="web_search",
+                       reason="search cap reached: 5/5 searches this attempt"),
+    ]
+    run = replay(events)
+    detailed = render_run(run, show_steps=True)
+    assert "[turn 2] tool web_search" in detailed
+    assert "[turn 2] web_search REMOVED: search cap reached: 5/5" in detailed
+    assert "web_search removed: search cap reached" in render_trail(numbered(events), "implementer")

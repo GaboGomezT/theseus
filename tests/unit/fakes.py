@@ -32,6 +32,22 @@ def reply(*blocks):
     return NS(content=list(blocks), stop_reason="tool_use", usage=NS(input_tokens=10, output_tokens=5))
 
 
+def searched(query, urls=("https://example.com/a",), id="srv"):
+    """The two blocks of one server-side web search (D-044): the call, then its results."""
+    return (NS(type="server_tool_use", name="web_search", input={"query": query}, id=id),
+            NS(type="web_search_tool_result", tool_use_id=id, content=[NS(url=u) for u in urls]))
+
+
+def search_failed(query, code="max_uses_exceeded", id="srv"):
+    return (NS(type="server_tool_use", name="web_search", input={"query": query}, id=id),
+            NS(type="web_search_tool_result", tool_use_id=id, content=NS(error_code=code)))
+
+
+def paused(*blocks):
+    """The server stopped its own tool loop mid-turn; the client sends the conversation back as is."""
+    return NS(content=list(blocks), stop_reason="pause_turn", usage=NS(input_tokens=1, output_tokens=1))
+
+
 def text_reply(text="I'm done"):
     return NS(content=[NS(type="text", text=text)], stop_reason="end_turn", usage=NS(input_tokens=1, output_tokens=1))
 
@@ -44,6 +60,7 @@ class FakeClient:
         self.requests = []
         self.options = []  # what with_options() was called with, per request
         self.messages = self
+        self.beta = self  # client.beta.messages.create: same fake
 
     def with_options(self, **kwargs):
         self.options.append(kwargs)
