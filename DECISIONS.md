@@ -1030,3 +1030,24 @@ Implementation details presented with the chunk:
 - each search is logged as a tool call with its query and result URLs.
 
 **Defense:** "The researcher can always look things up, but an attempt can't spend without bound. The provider's limit resets on every user message, so the cap is ours, counted across the whole attempt, and search is withdrawn by an appended message, never by editing the tool list."
+
+## D-045: A researcher retry gets the audit's feedback plus its rejected hand-in
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A1, A7
+- **Status:** Accepted
+
+**Question:** What does the researcher's brief contain, and what is sent back on a retry? (The brief is what the expert receives; its hand-in is what it outputs.)
+
+**Options considered:**
+- (a) The goal, the input file names and the search budget; on a retry, the audit's rule failures only, as the test writer gets today (pros: consistent, short / cons: the feedback names IDs like F3 the retry can't see, so it redoes the research and spends search budget again)
+- (b) As (a), plus the rejected hand-in on a retry (pros: a targeted fix; the feedback's IDs make sense; attempt 2 reads as a diff of attempt 1 / cons: a longer brief; the model may anchor on a flawed plan)
+- (c) The input files' contents inlined in the first brief (pros: fewer turns / cons: breaks with large files; reading no longer shows in the log trail as tool calls)
+
+**Decision:** (b).
+
+**Rationale:** The owner chose (b), "Plus hand-in".
+
+**Consequences:** The first brief names the input files but doesn't include them; the researcher reads them with `read_file`, so every read is in its trail. A retry's brief appends the audit feedback and the rejected `Research` hand-in as JSON. Web snapshots from earlier attempts stay valid for V3, so a retry doesn't have to fetch a page again to keep quoting it.
+
+**Defense:** "The audit names the broken finding by ID, and the retry gets the hand-in that ID points to. It fixes F3 instead of starting over, and the record shows exactly what changed between attempts."

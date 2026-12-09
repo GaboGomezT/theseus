@@ -5,6 +5,7 @@ The orchestrator decides what goes into a brief (e.g. which criteria, after faul
 calls the expert's brief builder; the expert only decides how that brief is worded.
 """
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -44,6 +45,111 @@ def _submit_files(description: str, extra: dict | None = None) -> dict:
             "additionalProperties": False,
         },
     }
+
+
+def _strict_object(properties: dict) -> dict:
+    """A strict-mode object: every field required, nothing extra (D-021)."""
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+def _text(description: str) -> dict:
+    return {"type": "string", "description": description}
+
+
+def _ids(description: str) -> dict:
+    return {"type": "array", "items": {"type": "string"}, "description": description}
+
+
+# ---------- Researcher (D-036, D-038, D-040, D-042, D-044, D-045) ----------
+
+RESEARCH_SEARCH_CAP = 5  # D-044: web searches per attempt
+
+RESEARCHER_PROMPT = """You are the researcher in a team that builds software.
+You study the task's input files (and the web, when the task needs it) and hand in two things:
+findings, the facts the team will build on, and a scope plan, what will and won't be built.
+The product analyst turns your scope into requirements; nobody else reads the sources again,
+so a fact you don't record is lost to the team.
+
+Findings:
+- Number them F1, F2, ... Each states one fact and cites its source: the input file name, or the
+  URL you read with fetch_url, plus an excerpt copied word for word from it.
+- Record exact names and values as they appear in the files (field names, codes, formats),
+  especially anything a reader would not expect. Quote them; never paraphrase an excerpt.
+- Search results are only leads. To cite a web page, read it with fetch_url and quote the text
+  it returned. A page you didn't fetch can't be cited.
+
+Scope plan:
+- goal: the task in one or two sentences.
+- in_scope: what will be built, numbered S1, S2, ... Each cites the findings it rests on.
+- out_of_scope: what won't be built, numbered on from the in-scope items (S IDs are unique across
+  both lists), so the team knows it was left out on purpose.
+- open_questions: what you could not settle from the sources.
+
+Rules:
+- Always work through your tools. Read the input files with read_file; don't guess their contents.
+- An audit checks your hand-in mechanically: unique IDs, citations that exist, and excerpts that
+  appear word for word in the cited source. If it rejects you, you get its feedback and your
+  previous hand-in: fix what it names and keep what was right.
+- When you're done, finish by calling submit with your findings and plan."""
+
+
+def build_researcher_brief(
+    goal: str,
+    input_files: list[str],
+    search_cap: int = RESEARCH_SEARCH_CAP,
+    feedback: str | None = None,
+    previous: dict | None = None,
+) -> str:
+    """D-045: input file names, not contents; on a retry, the feedback plus the rejected hand-in."""
+    files = "\n".join(f"- {name}" for name in input_files) or "- (none)"
+    brief = (f"Research this task and hand in findings and a scope plan.\n\nTask:\n{goal}\n\n"
+             f"Input files in your workspace:\n{files}\n\n"
+             f"You may run up to {search_cap} web searches in this attempt.")
+    if feedback:
+        brief += f"\n\nYour previous hand-in was rejected by the audit:\n{feedback}"
+    if previous is not None:
+        brief += f"\n\nYour previous hand-in:\n{json.dumps(previous, indent=2, ensure_ascii=False)}"
+    return brief
+
+
+_SOURCE = _strict_object({
+    "location": _text("The input file name, or the URL you read with fetch_url."),
+    "excerpt": _text("Text copied word for word from that source."),
+})
+_SCOPE_ITEM = _strict_object({
+    "id": _text("S1, S2, ... unique across in_scope and out_of_scope."),
+    "text": _text("What will (or won't) be built."),
+    "cites": _ids("IDs of the findings it rests on, e.g. [\"F1\"]. May be empty."),
+})
+RESEARCH_SUBMIT = {
+    "name": "submit",
+    "description": "Hand in your findings and scope plan. Ends your attempt.",
+    "strict": True,  # D-021: the API guarantees the hand-in parses as `Research` (D-038, D-042)
+    "input_schema": _strict_object({
+        "findings": {"type": "array", "items": _strict_object({
+            "id": _text("F1, F2, ..."),
+            "text": _text("The fact, in your words."),
+            "source": _SOURCE,
+        })},
+        "plan": _strict_object({
+            "goal": _text("The task in one or two sentences."),
+            "in_scope": {"type": "array", "items": _SCOPE_ITEM},
+            "out_of_scope": {"type": "array", "items": _SCOPE_ITEM},
+            "open_questions": {"type": "array", "items": {"type": "string"}},
+        }),
+    }),
+}
+
+RESEARCHER = Expert(
+    role="researcher",
+    tools=["read_file", "list_files", "fetch_url"],  # plus the provider's web search, via the cap (D-044)
+    config=ExpertConfig(
+        system_prompt=RESEARCHER_PROMPT,
+        submit_definition=RESEARCH_SUBMIT,
+        web_search_cap=RESEARCH_SEARCH_CAP,
+    ),
+    build_brief=build_researcher_brief,
+)
 
 
 # ---------- Test writer (D-007, D-009, D-010, D-019) ----------
@@ -131,4 +237,4 @@ IMPLEMENTER = Expert(
 )
 
 
-EXPERTS = {e.role: e for e in (TEST_WRITER, IMPLEMENTER)}
+EXPERTS = {e.role: e for e in (RESEARCHER, TEST_WRITER, IMPLEMENTER)}
