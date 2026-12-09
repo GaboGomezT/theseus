@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 MAX_OUTPUT_CHARS = 10_000  # a noisy result shouldn't flood the conversation
@@ -32,12 +33,13 @@ def _is_env_file(path: Path) -> bool:
 
 
 class Toolbox:
-    def __init__(self, root: Path, allowed: list[str]):
+    def __init__(self, root: Path, allowed: list[str], fault: Callable[[str, dict], None] | None = None):
         self.root = root.resolve()
         unknown = set(allowed) - TOOL_DEFINITIONS.keys()
         if unknown:
             raise ValueError(f"unknown tools: {sorted(unknown)}")
         self.allowed = allowed
+        self.fault = fault  # D-030: a staged failure, called before each tool runs; it may raise
 
     # ---------- Guardrail ----------
 
@@ -120,6 +122,8 @@ class Toolbox:
         if name not in self.allowed:
             return f"tool not available to you: {name}", True, None
         try:
+            if self.fault:
+                self.fault(name, input)
             return str(getattr(self, name)(input))[:MAX_OUTPUT_CHARS], False, None
         except Exception as e:
             return f"{type(e).__name__}: {e}", True, traceback.format_exc()

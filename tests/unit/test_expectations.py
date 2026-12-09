@@ -10,7 +10,8 @@ EXPECTED = {v: filter_orders.VARIANTS[v]["expected"] for v in filter_orders.VARI
 
 
 def fake_run(tmp_path, variant, script):
-    return Orchestrator(FakeClient(script), Scenario.load(filter_orders, variant), runs_root=tmp_path, run_id="r").run()
+    return Orchestrator(FakeClient(script), Scenario.load(filter_orders, variant), runs_root=tmp_path, run_id="r",
+                        sleep=lambda s: None).run()
 
 
 def test_run1_as_designed_matches_its_expectation(tmp_path):
@@ -48,3 +49,23 @@ def test_corrupted_as_designed_matches_its_expectation(tmp_path):
     script = write_and_submit("test_orders.py", SUITE) + write_and_submit("filter_orders.py", CORRECT, summary="")
     script += [reply(tool_use("submit", {"files": ["filter_orders.py"], "summary": ""}))] * 2
     assert check(fake_run(tmp_path, "corrupted", script), EXPECTED["corrupted"]) == []
+
+
+def test_tool_error_as_designed_matches_its_expectation(tmp_path):
+    script = ([reply(tool_use("edit_file", {"path": "test_orders.py", "old_str": "", "new_str": SUITE}))]
+              + write_and_submit("test_orders.py", SUITE) + write_and_submit("filter_orders.py", CORRECT, summary=""))
+    assert check(fake_run(tmp_path, "tool-error", script), EXPECTED["tool-error"]) == []
+
+
+def test_api_error_as_designed_matches_its_expectation(tmp_path):
+    script = write_and_submit("test_orders.py", SUITE) + write_and_submit("filter_orders.py", CORRECT, summary="")
+    assert check(fake_run(tmp_path, "api-error", script), EXPECTED["api-error"]) == []
+
+
+def test_a_fault_that_never_fired_is_flagged(tmp_path):
+    script = write_and_submit("test_orders.py", SUITE) + write_and_submit("filter_orders.py", CORRECT, summary="")
+    state = fake_run(tmp_path, "retry", script)  # no staged M2 failure in this run
+    assert check(state, EXPECTED["tool-error"]) == [
+        "fault tool-exception never fired", "no tool error logged with a traceback mentioning InjectedToolError"]
+    assert check(state, EXPECTED["api-error"]) == [
+        "fault api-error never fired", "no API retry logged with a traceback for OverloadedError"]

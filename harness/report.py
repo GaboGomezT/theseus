@@ -37,6 +37,8 @@ def render_attempt(a: AttemptState, max_attempts: int, show_steps: bool) -> list
                 lines.append(f"    [turn {s.turn}] NUDGE: no tool call, sent back to work")
             elif isinstance(s, ApiRetry):
                 lines.append(f"    [turn {s.turn}] API RETRY {s.retry} after {s.error[:100]}; waited {s.wait_s:.0f}s")
+                if s.traceback:
+                    lines.append(_indent(s.traceback.rstrip(), "      ! "))
             else:
                 flag = " ERROR" if s.is_error else ""
                 lines.append(f"    [turn {s.turn}] tool {s.tool}{flag} ({s.duration_s:.2f}s): {s.result[:120]!r}")
@@ -61,6 +63,8 @@ def render_attempt(a: AttemptState, max_attempts: int, show_steps: bool) -> list
         lines.append("    Error: a bug in the harness cut this attempt short (see HARNESS ERROR above)")
     elif a.error:
         lines.append(f"    Error: {a.error}")
+        if a.traceback and show_steps:
+            lines.append(_indent(a.traceback.rstrip(), "      ! "))
 
     if a.audit:
         failed = f" · failed: {', '.join(a.audit.failed_criteria)}" if a.audit.failed_criteria else ""

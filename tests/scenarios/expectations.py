@@ -1,10 +1,11 @@
 """Compare a finished run with a scenario variant's `expected` outcome (D-018).
 
 Checks the harness's decisions only (how tasks and the run ended, which criterion the
-first rejection named), never the model's wording.
+first rejection named, which staged failures fired and how they were logged), never the
+model's wording.
 """
 
-from harness.events import RunState
+from harness.events import ApiRetry, RunState, ToolCall
 
 
 def check(state: RunState, expected: dict) -> list[str]:
@@ -12,6 +13,22 @@ def check(state: RunState, expected: dict) -> list[str]:
     problems = []
     if state.status != expected["run_status"]:
         problems.append(f"run status is {state.status!r}, expected {expected['run_status']!r}")
+
+    # D-030: staged failures must fire, and be logged as D-028 says.
+    attempts = [a for t in state.tasks.values() for a in t.attempts]
+    fired = {f.fault for a in attempts for f in a.faults}
+    for fault in expected.get("faults_fired", []):
+        if fault not in fired:
+            problems.append(f"fault {fault} never fired")
+    steps = [s for a in attempts for s in a.steps]
+    if "tool_error_traceback" in expected:
+        term = expected["tool_error_traceback"]
+        if not any(isinstance(s, ToolCall) and s.is_error and term in (s.traceback or "") for s in steps):
+            problems.append(f"no tool error logged with a traceback mentioning {term}")
+    if "api_retry_error" in expected:
+        term = expected["api_retry_error"]
+        if not any(isinstance(s, ApiRetry) and term in s.error and s.traceback for s in steps):
+            problems.append(f"no API retry logged with a traceback for {term}")
 
     impl = next((t for t in state.tasks.values() if t.expert == "implementer"), None)
     want = expected.get("implementer", {})

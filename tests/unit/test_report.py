@@ -31,7 +31,8 @@ def test_report_shows_run_next_action_harness_errors_retries_and_tool_tracebacks
     events = run1_events()[:12] + [  # T2 attempt 1 is running, after an edit_file call
         ev.ToolCall(run_id=R, task_id="T2", attempt=1, turn=2, tool="read_file", input={}, result="FileNotFoundError: x",
                     is_error=True, duration_s=0.1, traceback="Traceback (most recent call last):\nFileNotFoundError: x"),
-        ev.ApiRetry(run_id=R, task_id="T2", attempt=1, turn=3, retry=1, error="OverloadedError: 529", wait_s=2),
+        ev.ApiRetry(run_id=R, task_id="T2", attempt=1, turn=3, retry=1, error="OverloadedError: 529", wait_s=2,
+                    traceback="Traceback (most recent call last):\nanthropic.OverloadedError: 529"),
         ev.HarnessError(run_id=R, task_id="T2", attempt=1, traceback="Traceback (most recent call last):\nKeyError: 'x'"),
         ev.RunEnded(run_id=R, status="stopped", reason="harness error", next_action="Fix the bug, then resume."),
     ]
@@ -44,3 +45,4 @@ def test_report_shows_run_next_action_harness_errors_retries_and_tool_tracebacks
     detailed = render_run(run, show_steps=True)
     assert "[turn 3] API RETRY 1 after OverloadedError: 529; waited 2s" in detailed
     assert "      ! FileNotFoundError: x" in detailed
+    assert "      ! anthropic.OverloadedError: 529" in detailed

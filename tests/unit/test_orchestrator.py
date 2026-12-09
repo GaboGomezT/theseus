@@ -311,6 +311,7 @@ def test_a_refused_api_request_stops_the_run_with_what_to_check(tmp_path):
     assert "T1 attempt 1: api_rejected (AuthenticationError: HTTP 401)" in state.reason
     assert "Check the API key" in state.next_action
     assert [a.ended_by for a in state.tasks["T1"].attempts] == ["api_rejected"]
+    assert "AuthenticationError" in state.tasks["T1"].attempts[0].traceback   # D-032
     assert state.tasks["T2"].attempts == []
 
 
@@ -339,3 +340,42 @@ def test_a_harness_bug_in_the_auditor_is_logged_after_the_attempt_ended(tmp_path
     assert state.reason.startswith("harness error in T1 attempt 1: KeyError")
     assert state.tasks["T1"].attempts[0].ended_by == "submitted"   # the expert did hand in
     assert "broken_audit" in state.harness_errors[0].traceback
+
+
+# ---------- Staged M2 failures (D-030) ----------
+
+
+def test_tool_exception_fault_fails_the_first_edit_once_and_the_model_recovers(tmp_path):
+    script = (
+        [reply(tool_use("edit_file", {"path": "test_orders.py", "old_str": "", "new_str": SUITE}))]  # fails
+        + write_and_submit("test_orders.py", SUITE)                                                # T1 retries
+        + write_and_submit("filter_orders.py", CORRECT, summary="")                                # T2: no fault
+    )
+    state, _ = run(tmp_path, "tool-error", script)
+
+    assert state.status == "completed"
+    a = state.tasks["T1"].attempts[0]
+    assert [(f.fault, f.detail) for f in a.faults] == [
+        ("tool-exception", "first edit_file call (test_orders.py) raised before doing anything")]
+    failed = [s for s in a.steps if s.type == "tool_call" and s.is_error]
+    assert len(failed) == 1
+    assert failed[0].result.startswith("InjectedToolError: injected fault")
+    assert "Traceback" in failed[0].traceback
+    assert state.tasks["T2"].attempts[0].faults == []   # fired once per run
+
+
+def test_api_error_fault_fails_the_first_call_once_and_code_retries_it(tmp_path):
+    script = write_and_submit("test_orders.py", SUITE) + write_and_submit("filter_orders.py", CORRECT, summary="")
+    client = FakeClient(script)
+    slept = []
+    orch = Orchestrator(client, Scenario.load(filter_orders, "api-error"), runs_root=tmp_path, run_id="r1",
+                        sleep=slept.append)
+    state = orch.run()
+
+    assert state.status == "completed"
+    a = state.tasks["T1"].attempts[0]
+    assert [(f.fault, f.detail) for f in a.faults] == [("api-error", "model call failed with HTTP 529")]
+    assert [s.type for s in a.steps[:2]] == ["api_retry", "model_turn"]
+    assert a.steps[0].error.startswith("OverloadedError")
+    assert slept == [2]
+    assert len(client.requests) == 4          # the faulty call never reached the model

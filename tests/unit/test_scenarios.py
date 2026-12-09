@@ -38,8 +38,15 @@ def test_retry_variant_drops_a_criterion_that_exists():
 
 def test_every_variant_states_its_expected_outcome():
     for variant in filter_orders.VARIANTS.values():
-        assert variant["expected"]["run_status"] in {"completed", "stopped"}
+        assert variant["expected"]["run_status"] in {"completed", "stopped", "interrupted"}
 
 
 def test_corrupted_variant_uses_the_corrupt_output_fault():
     assert filter_orders.VARIANTS["corrupted"]["faults"] == ["corrupt-output"]
+
+
+def test_m2_variants_stage_one_failure_each_and_expect_it_to_fire():
+    for name, fault in [("tool-error", "tool-exception"), ("api-error", "api-error")]:
+        variant = filter_orders.VARIANTS[name]
+        assert [f.split(":")[0] for f in variant["faults"]] == [fault]
+        assert variant["expected"]["faults_fired"] == [fault]

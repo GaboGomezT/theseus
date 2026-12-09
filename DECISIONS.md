@@ -727,3 +727,23 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** No second log to keep in step. Watching a run live waits for M6.
 
 **Defense:** "Each expert's trail is the event log filtered by expert. Every step, error and traceback carries its run, task and attempt, so there's nothing to reconcile."
+
+## D-032: API failures are logged with their traceback
+- **Date:** 2026-12-08
+- **Milestone:** M2
+- **Requirements:** A4
+- **Status:** Accepted
+
+**Question:** The M2 checklist asks for an injected tool exception and a simulated API failure each to be "logged with a traceback". After D-028, the tool error had a full traceback, but `api_retry` logged only the one-line error. Should API failures carry a traceback too?
+
+**Options considered:**
+- (a) Add a `traceback` field to `api_retry`, and to `attempt_ended` when an API failure ends the attempt (pros: meets the item literally, a few lines / cons: the traceback mostly shows SDK internals)
+- (b) Keep the one-line error, arguing it carries all the useful information (pros: shorter log / cons: doesn't meet the item as written)
+
+**Decision:** (a).
+
+**Rationale:** The owner chose (a).
+
+**Consequences:** `show --steps` prints the traceback under each API retry, and under an attempt that an API failure ended. The one-line `error` stays as the short form used in reasons.
+
+**Defense:** "Every failure the harness handles, from a tool or from the API, is in the log with its traceback, next to the run, task and attempt it happened in."

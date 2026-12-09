@@ -126,3 +126,13 @@ def test_a_tool_exception_gives_the_model_a_message_and_the_log_a_traceback(impl
 def test_an_unavailable_tool_is_an_error_without_a_traceback(run_dir):
     result, is_error, tb = Toolbox(run_dir / "workspace", ["read_file"]).execute("run_python", {"path": "a.py"})
     assert is_error and tb is None
+
+
+def test_a_fault_hook_that_raises_is_an_ordinary_tool_error_and_runs_nothing(run_dir):  # D-030
+    def fault(name, input):
+        raise OSError("injected")
+
+    toolbox = Toolbox(run_dir / "workspace", ALL, fault=fault)
+    result, is_error, tb = toolbox.execute("edit_file", {"path": "a.py", "old_str": "", "new_str": "x"})
+    assert is_error and result == "OSError: injected" and "Traceback" in tb
+    assert not (run_dir / "workspace" / "a.py").exists()

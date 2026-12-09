@@ -16,6 +16,7 @@ the steps inside the attempt and returns how it ended.
 """
 
 import time
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -40,6 +41,7 @@ class AttemptResult:
     elapsed_s: float
     submission: dict | None = None  # the submit tool's input, when ended_by == "submitted"
     error: str | None = None        # the API error, when ended_by is api_*
+    traceback: str | None = None    # its traceback (D-032)
 
 
 @dataclass
@@ -118,17 +120,18 @@ def run_attempt(
             except anthropic.APITimeoutError:
                 return AttemptResult("timeout", turn, elapsed())
             except anthropic.APIError as e:
+                tb = traceback.format_exc()  # D-032: API failures are logged with their traceback too
                 if not is_retryable(e):
-                    return AttemptResult("api_rejected", turn, elapsed(), error=describe(e))
+                    return AttemptResult("api_rejected", turn, elapsed(), error=describe(e), traceback=tb)
                 if retry == len(API_RETRY_WAITS_S):
-                    return AttemptResult("api_unavailable", turn, elapsed(), error=describe(e))
+                    return AttemptResult("api_unavailable", turn, elapsed(), error=describe(e), traceback=tb)
                 wait = API_RETRY_WAITS_S[retry]
                 if elapsed() + wait >= limits.timeout_s:
                     return AttemptResult("timeout", turn, elapsed())
                 retry += 1
                 ctx.log.append(ApiRetry(
                     run_id=ctx.run_id, task_id=ctx.task_id, attempt=ctx.attempt, turn=turn,
-                    retry=retry, error=describe(e), wait_s=wait,
+                    retry=retry, error=describe(e), wait_s=wait, traceback=tb,
                 ))
                 sleep(wait)
 

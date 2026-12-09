@@ -3,19 +3,13 @@
 from types import SimpleNamespace as NS
 
 import anthropic
-import httpx2  # the HTTP library the SDK uses; its errors are built from these objects
 
-_REQUEST = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
-_STATUS_ERRORS = {
-    400: anthropic.BadRequestError, 401: anthropic.AuthenticationError, 429: anthropic.RateLimitError,
-    500: anthropic.InternalServerError, 529: anthropic.OverloadedError,
-}
+from harness.faults import _REQUEST, api_status_error
 
 
 def api_error(status):
     """The exception the SDK raises for an HTTP error status, e.g. api_error(529) → OverloadedError."""
-    response = httpx2.Response(status, request=_REQUEST)
-    return _STATUS_ERRORS.get(status, anthropic.APIStatusError)(f"HTTP {status}", response=response, body=None)
+    return api_status_error(status)
 
 
 def connection_error():

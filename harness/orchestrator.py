@@ -20,6 +20,7 @@ from harness import events as ev
 from harness.agent_loop import AttemptContext, AttemptResult, Limits, run_attempt
 from harness.auditor import AuditResult, audit_implementation, audit_test_suite
 from harness.experts import IMPLEMENTER, TEST_WRITER, Expert
+from harness.faults import ApiFault, ToolFault
 from harness.tools import Toolbox
 
 MAX_ATTEMPTS = 3  # D-004
@@ -71,6 +72,10 @@ class Scenario:
         """A corrupt-output fault breaks every implementer submission in its audit copy (D-025)."""
         return "corrupt-output" in self.faults
 
+    def fault_arg(self, name: str) -> str | None:
+        """The argument of a `name:arg` fault, e.g. "edit_file" for tool-exception:edit_file (D-030)."""
+        return next((f.split(":", 1)[1] for f in self.faults if f.startswith(f"{name}:")), None)
+
     def dropped_criteria(self) -> set[str]:
         """Criteria removed from implementer briefs by a drop-criterion fault (D-002, D-023)."""
         return {f.split(":", 1)[1] for f in self.faults if f.startswith("drop-criterion:")}
@@ -108,10 +113,24 @@ class Orchestrator:
             Task("T2", IMPLEMENTER, folder="workspace", depends_on=["T1"]),
         ]
         self.accepted_suite: tuple[Path, list[str]] | None = None  # T1's audit folder + test files
-        self.current: tuple[str, int] | None = None  # (task, attempt) in progress, to locate a harness error
+        self.current: tuple[str, int] | None = None  # (task, attempt) in progress, to locate errors and faults
+
+        # D-030: staged failures, each fired once per run and recorded when it fires.
+        tool = scenario.fault_arg("tool-exception")
+        self.tool_fault = ToolFault(tool, self.fault_recorder("tool-exception")) if tool else None
+        status = scenario.fault_arg("api-error")
+        if status:
+            self.client = ApiFault(client, int(status), self.fault_recorder("api-error"))
 
     def emit(self, event_class, **fields):
         return self.log.append(event_class(run_id=self.run_id, **fields))
+
+    def fault_recorder(self, fault: str):
+        """What a fault calls when it fires: a fault_injected event on the attempt in progress."""
+        def record(detail: str) -> None:
+            task_id, attempt = self.current
+            self.emit(ev.FaultInjected, task_id=task_id, attempt=attempt, fault=fault, detail=detail)
+        return record
 
     # ---------- The run ----------
 
@@ -154,7 +173,7 @@ class Orchestrator:
         folder.mkdir(parents=True, exist_ok=True)
         for f in s.input_files:  # D-016: inputs are copied into each expert's own folder
             shutil.copy(f, folder / f.name)
-        toolbox = Toolbox(folder, t.expert.tools)
+        toolbox = Toolbox(folder, t.expert.tools, fault=self.tool_fault)
 
         dropped = s.dropped_criteria() if t.expert is IMPLEMENTER else set()
         brief_criteria = [c for c in s.criteria if c.id not in dropped]
@@ -180,7 +199,7 @@ class Orchestrator:
             declared = sorted(set(submission.get("conflicting_criteria", [])) & known)
             self.emit(ev.AttemptEnded, task_id=t.task_id, attempt=n, ended_by=result.ended_by,
                       turns_used=result.turns_used, elapsed_s=result.elapsed_s,
-                      output_ref=", ".join(files) or None, error=result.error)
+                      output_ref=", ".join(files) or None, error=result.error, traceback=result.traceback)
 
             if result.ended_by in API_HALTS:
                 status, next_action = API_HALTS[result.ended_by]

@@ -7,7 +7,7 @@ experts produce them at runtime.
 Each variant has an EXPECTED outcome. It checks the harness's decisions (which criterion
 was rejected, how the task ended), never the model's wording.
 
-Three variants:
+Five variants:
 - "retry":      C2 is dropped from every implementer brief, so attempt 1 misses it, the
                 auditor catches it, and the feedback alone gets it fixed (D-002, D-023).
 - "impossible": C5 contradicts C3. The implementer reports the conflict, which is recorded but
@@ -15,6 +15,10 @@ Three variants:
                 and the next action names both criteria (D-010, D-027).
 - "corrupted":  every submission is broken in its audit copy, so no attempt can pass and the
                 task stops at the attempt limit (D-025).
+- "tool-error": the run's first edit_file call raises. The model gets the error, the log gets
+                the traceback, and the run still completes (D-028, D-030).
+- "api-error":  the run's first model call fails with 529 (overloaded). Our code retries it,
+                logs the retry, and the run still completes (D-028, D-030).
 """
 
 from pathlib import Path
@@ -83,6 +87,26 @@ VARIANTS = {
                 "attempts": 3,              # nothing the expert does can fix it: the limit ends it (D-004)
                 "next_action_set": True,
             },
+        },
+    },
+    "tool-error": {
+        "criteria": CRITERIA,
+        "faults": ["tool-exception:edit_file"],  # the first edit_file call of the run raises (D-030)
+        "expected": {
+            "run_status": "completed",                   # D-028: tool errors go to the model, which recovers
+            "faults_fired": ["tool-exception"],
+            "tool_error_traceback": "InjectedToolError",  # the logged traceback names the injected error
+            "implementer": {"status": "accepted"},
+        },
+    },
+    "api-error": {
+        "criteria": CRITERIA,
+        "faults": ["api-error:529"],  # the first model call of the run fails as overloaded (D-030)
+        "expected": {
+            "run_status": "completed",              # D-028: retried by code, not charged to the expert
+            "faults_fired": ["api-error"],
+            "api_retry_error": "OverloadedError",   # the logged retry names the error it retried
+            "implementer": {"status": "accepted"},
         },
     },
 }

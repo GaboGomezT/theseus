@@ -123,6 +123,7 @@ class AttemptEnded(EventBase):
     elapsed_s: float
     output_ref: str | None = None  # where the produced work is, e.g. "workspace/api.py"
     error: str | None = None       # the API error, when ended_by is api_*
+    traceback: str | None = None   # its traceback (D-032)
 
 
 class TestCase(BaseModel):
@@ -204,6 +205,7 @@ class ApiRetry(EventBase):
     retry: int                   # 1-based
     error: str                   # e.g. "OverloadedError: 529 ..."
     wait_s: float
+    traceback: str | None = None  # D-032
 
 
 # ---------- Parsing ----------
@@ -295,6 +297,7 @@ class AttemptState(BaseModel):
     elapsed_s: float = 0.0
     output_ref: str | None = None
     error: str | None = None
+    traceback: str | None = None
     audit: AuditCompleted | None = None
 
 
@@ -382,7 +385,7 @@ def replay(events: list[Event]) -> RunState:
             case AttemptEnded():
                 a = attempt(e.task_id, e.attempt)
                 a.ended_by, a.turns_used, a.elapsed_s = e.ended_by, e.turns_used, e.elapsed_s
-                a.output_ref, a.error = e.output_ref, e.error
+                a.output_ref, a.error, a.traceback = e.output_ref, e.error, e.traceback
             case AuditCompleted():
                 attempt(e.task_id, e.attempt).audit = e
             case TaskAccepted():

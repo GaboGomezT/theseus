@@ -92,6 +92,7 @@ def test_an_overloaded_api_is_retried_by_our_code_and_each_retry_is_logged(attem
     assert (first.turn, first.retry, first.wait_s) == (1, 1, 2)
     assert (second.retry, second.wait_s) == (2, 4)
     assert first.error.startswith("OverloadedError")
+    assert first.traceback.startswith("Traceback") and "OverloadedError" in first.traceback  # D-032
     assert client.slept == [2, 4]
 
 
@@ -107,6 +108,7 @@ def test_when_retries_run_out_the_attempt_ends_as_api_unavailable(attempt):
     result, events, client = attempt([api_error(529)] * 5)
     assert result.ended_by == "api_unavailable"
     assert result.error.startswith("OverloadedError")
+    assert "Traceback" in result.traceback
     assert client.slept == [2, 4, 8, 16]
     assert [e.type for e in events] == ["api_retry"] * 4
 
@@ -116,6 +118,7 @@ def test_a_refused_request_ends_the_attempt_at_once(attempt, status):
     result, events, client = attempt([api_error(status)])
     assert result.ended_by == "api_rejected"
     assert f"HTTP {status}" in result.error
+    assert "Traceback" in result.traceback
     assert events == [] and client.slept == []
 
 
