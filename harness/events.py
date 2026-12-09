@@ -193,6 +193,30 @@ class ToolCall(EventBase):
     traceback: str | None = None  # when the tool raised an exception (D-028)
 
 
+class ToolStarted(EventBase):
+    """An edit is about to be written (D-035). Logged and flushed before the write, so a crash
+    after the write can't leave the log unaware of it."""
+
+    type: Literal["tool_started"] = "tool_started"
+    task_id: str
+    attempt: int
+    turn: int
+    tool: str                    # "edit_file"
+    path: str                    # relative to the expert's folder
+    before: str | None           # the file's content before the edit; None = it didn't exist
+    after_sha256: str            # what the file will hash to once written
+
+
+class ToolRolledBack(EventBase):
+    """Resume found an edit written but never logged, and put the file back as it was (D-035)."""
+
+    type: Literal["tool_rolled_back"] = "tool_rolled_back"
+    task_id: str
+    attempt: int
+    path: str
+    detail: str
+
+
 class NudgeSent(EventBase):
     """The model replied without calling a tool, so the harness sent it back to work (D-021)."""
 
@@ -236,7 +260,9 @@ Event = Annotated[
     | ModelTurn
     | ToolCall
     | NudgeSent
-    | ApiRetry,
+    | ApiRetry
+    | ToolStarted
+    | ToolRolledBack,
     Field(discriminator="type"),
 ]
 
@@ -304,7 +330,7 @@ class AttemptState(BaseModel):
     brief: str
     started_at: datetime | None = None
     faults: list[FaultInjected] = []
-    steps: list[ModelTurn | ToolCall | NudgeSent | ApiRetry] = []
+    steps: list[ModelTurn | ToolCall | NudgeSent | ApiRetry | ToolStarted | ToolRolledBack] = []
     tests: TestsWritten | None = None       # test-writer attempts only
     ended_by: str | None = None             # None while running; "harness_error" if our code failed (D-028)
     turns_used: int = 0
@@ -318,6 +344,16 @@ class AttemptState(BaseModel):
     def charged(self) -> bool:
         """Counts toward the attempt limit (D-034). A running attempt counts: it's the expert's."""
         return self.ended_by not in UNCHARGED
+
+    @property
+    def unfinished_edit(self) -> "ToolStarted | None":
+        """An edit whose intent is logged but whose result isn't: the process died during it (D-035)."""
+        for s in reversed(self.steps):
+            if isinstance(s, ToolCall | ToolRolledBack):
+                return None
+            if isinstance(s, ToolStarted):
+                return s
+        return None
 
     @property
     def submission(self) -> dict | None:
@@ -407,7 +443,7 @@ def replay(events: list[Event]) -> RunState:
                 t.attempts.append(AttemptState(n=e.attempt, expert=e.expert, brief=e.brief, started_at=e.ts))
             case FaultInjected():
                 attempt(e.task_id, e.attempt).faults.append(e)
-            case ModelTurn() | ToolCall() | NudgeSent() | ApiRetry():
+            case ModelTurn() | ToolCall() | NudgeSent() | ApiRetry() | ToolStarted() | ToolRolledBack():
                 attempt(e.task_id, e.attempt).steps.append(e)
             case TestsWritten():
                 attempt(e.task_id, e.attempt).tests = e

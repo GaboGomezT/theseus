@@ -787,3 +787,29 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** The orchestrator works out the attempt count, the feedback and the stop reason from the log, not from local variables. A fresh run and a resumed run therefore follow the same code.
 
 **Defense:** "The limit measures the expert's tries. An outage or our own bug doesn't use one up, but it still gets its own numbered attempt in the record."
+
+## D-035: Edits are logged before they're written; resume makes the file match the log
+- **Date:** 2026-12-09
+- **Milestone:** M2
+- **Requirements:** A4, A7
+- **Status:** Accepted
+
+**Question:** An evaluator found a gap in D-029. If the process dies *after* `edit_file` writes a file but *before* the `tool_call` is logged, the log doesn't know the edit happened. `resume` starts a new attempt, whose fresh conversation repeats the edit, and the comment ends up in the file twice. Not re-running logged tool calls doesn't cover this, because the call was never logged. What should resume do?
+
+**Options considered:**
+- (a) Log the intent before each write (the file's content before, and a hash of the content after). On resume, compare the file with the intent. If it's unchanged, continue. If the write happened, put the file back to its logged "before" content, then continue. If it matches neither, stop and name the file to inspect (pros: recovers automatically, and the edit lands once whatever the new attempt does / cons: the log holds a copy of each edited file)
+- (b) Same intent and check, but stop whenever the write happened (pros: smallest / cons: strands the run, and continuing needs a separate way to accept the file)
+- (c) Log the full tool requests, rebuild the conversation on resume, and give the model the result it missed (pros: the attempt goes on as if nothing happened / cons: much more code: rebuilding conversations, resetting time budgets)
+
+**Decision:** (a), for `edit_file` only.
+- A `tool_started` event is logged (and flushed to disk) before the write. It records the path, the full content before the edit (or "absent"), and the SHA-256 of the content after.
+- On resume, an attempt whose last `tool_started` has no `tool_call` was cut off during that edit:
+  - The file matches "before": nothing to undo.
+  - It matches "after": the "before" content is restored (or the new file is deleted), and a `tool_rolled_back` event records it.
+  - It matches neither: the attempt is closed as `interrupted`, the file is left exactly as it is, and the run stops with a next action naming the file to inspect. Resuming after that continues from the file as the person left it.
+
+**Rationale:** The owner chose (a) once it was clear why the file is put back rather than kept: the new attempt starts with no memory of the edit, so only a file that matches the log makes "applied once" a guarantee instead of depending on the model.
+
+**Consequences:** Known limitation: `run_python` can also write files and has no intent log. The log grows by one copy of each edited file. A crash before the intent is logged needs no handling, because the write hasn't started.
+
+**Defense:** "The log is what the harness believes, so after a crash, resume makes the files agree with it. An edit that landed but was never recorded is undone; one that never landed needs nothing. If the file is in a state neither explains, the harness stops and names it, instead of guessing."

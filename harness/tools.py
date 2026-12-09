@@ -9,6 +9,7 @@ Python function we run. Logging a call is the agent loop's job (chunk 6); here a
 just returns (result, is_error).
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -26,6 +27,15 @@ SKIP_FILES = {".DS_Store"}
 def minimal_env() -> dict[str, str]:
     """Environment for code the model wrote: no secrets such as ANTHROPIC_API_KEY (D-014)."""
     return {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def sha256(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+# D-035: called with (path relative to the root, content before or None if absent, content after),
+# before the write. Its event must reach the disk first, so a crash can't hide a write.
+Journal = Callable[[str, str | None, str], None]
 
 
 def _is_env_file(path: Path) -> bool:
@@ -71,26 +81,30 @@ class Toolbox:
             ]
         return json.dumps(sorted(found))
 
-    def edit_file(self, input: dict) -> str:
+    def edit_file(self, input: dict, journal: Journal | None = None) -> str:
         path, old, new = input.get("path", ""), input.get("old_str", ""), input.get("new_str", "")
         if not path or old == new:
             raise ValueError("invalid input parameters")
         target = self._resolve(path)
 
+        # Work out the new content first, so the intent can be logged before anything is written (D-035).
         if not target.exists():
             if old != "":
                 raise FileNotFoundError(f"file not found: {path}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(new)
-            return f"Successfully created file {path}"
+            before, after, done = None, new, f"Successfully created file {path}"
+        else:
+            if old == "":
+                raise ValueError("old_str can't be empty when editing an existing file")
+            before = target.read_text()
+            if before.count(old) != 1:
+                raise ValueError(f"old_str must match exactly once, found {before.count(old)} matches")
+            after, done = before.replace(old, new), "OK"
 
-        if old == "":
-            raise ValueError("old_str can't be empty when editing an existing file")
-        content = target.read_text()
-        if content.count(old) != 1:
-            raise ValueError(f"old_str must match exactly once, found {content.count(old)} matches")
-        target.write_text(content.replace(old, new))
-        return "OK"
+        if journal:
+            journal(str(target.relative_to(self.root)), before, after)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(after)
+        return done
 
     def run_python(self, input: dict) -> str:
         """Run one Python file from the workspace. No shell, no approval prompt (D-014)."""
@@ -113,18 +127,20 @@ class Toolbox:
         """The tool definitions to send to the model: only this expert's allowed tools."""
         return [TOOL_DEFINITIONS[name] for name in self.allowed]
 
-    def execute(self, name: str, input: dict) -> tuple[str, bool, str | None]:
+    def execute(self, name: str, input: dict, journal: Journal | None = None) -> tuple[str, bool, str | None]:
         """Run one tool call: (result, is_error, traceback).
 
         Errors come back as results, so the model can see them and recover (D-028). The model
-        gets the one-line message; the traceback is for the log only.
+        gets the one-line message; the traceback is for the log only. `journal` records an
+        edit's intent before it is written (D-035).
         """
         if name not in self.allowed:
             return f"tool not available to you: {name}", True, None
         try:
             if self.fault:
                 self.fault(name, input)
-            return str(getattr(self, name)(input))[:MAX_OUTPUT_CHARS], False, None
+            result = self.edit_file(input, journal) if name == "edit_file" else getattr(self, name)(input)
+            return str(result)[:MAX_OUTPUT_CHARS], False, None
         except Exception as e:
             return f"{type(e).__name__}: {e}", True, traceback.format_exc()
 

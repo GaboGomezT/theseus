@@ -27,7 +27,7 @@ from harness.agent_loop import AttemptContext, Limits, run_attempt
 from harness.auditor import AuditResult, audit_implementation, audit_test_suite
 from harness.experts import IMPLEMENTER, TEST_WRITER, Expert
 from harness.faults import ApiFault, ToolFault
-from harness.tools import Toolbox
+from harness.tools import Toolbox, sha256
 
 MAX_ATTEMPTS = 3  # D-004
 
@@ -192,8 +192,7 @@ class Orchestrator:
         self.emit(ev.RunResumed, found=self.describe(run))
         return self.drive()
 
-    @staticmethod
-    def describe(run: ev.RunState) -> str:
+    def describe(self, run: ev.RunState) -> str:
         """What a resume found in the log, in one line."""
         parts = [f"the run had ended {run.status}: {run.reason}" if run.status != "running"
                  else "the run had no run_ended: the process died"]
@@ -202,6 +201,9 @@ class Orchestrator:
             if last and last.ended_by is None:
                 handed_in = "its submit is in the log" if last.submission is not None else "no submit in the log"
                 parts.append(f"{t.task_id} attempt {last.n} was in progress; {handed_in}")
+                if last.unfinished_edit:
+                    folder = next(x.folder for x in self.tasks if x.task_id == t.task_id)
+                    parts.append(f"it died during edit_file on {folder}/{last.unfinished_edit.path}")
             elif last and last.ended_by == "submitted" and last.audit is None:
                 parts.append(f"{t.task_id} attempt {last.n} was handed in but never audited")
         return "; ".join(parts)
@@ -295,15 +297,49 @@ class Orchestrator:
                 raise RunHalted(status, f"{t.task_id} attempt {n}: {result.ended_by} ({result.error})", next_action)
 
     def close_interrupted(self, t: Task, a: ev.AttemptState) -> None:
-        """D-029: log how an attempt that died mid-way ended, from what its steps show. Nothing is re-run."""
+        """D-029: log how an attempt that died mid-way ended, from what its steps show. Nothing is re-run.
+
+        D-035: if it died during an edit, first make the file match the log.
+        """
         submission = a.submission
         last_ts = a.steps[-1].ts if a.steps else a.started_at
         elapsed = (last_ts - a.started_at).total_seconds() if a.started_at else 0.0
         turns = sum(isinstance(x, ev.ModelTurn) for x in a.steps)
         files = (submission or {}).get("files", [])
+        note, halt = self.reconcile_edit(t, a)
         self.emit(ev.AttemptEnded, task_id=t.task_id, attempt=a.n,
-                  ended_by="submitted" if submission is not None else "interrupted",
-                  turns_used=turns, elapsed_s=elapsed, output_ref=", ".join(files) or None)
+                  ended_by="submitted" if submission is not None and halt is None else "interrupted",
+                  turns_used=turns, elapsed_s=elapsed, output_ref=", ".join(files) or None, error=note)
+        if halt:
+            raise halt
+
+    def reconcile_edit(self, t: Task, a: ev.AttemptState) -> tuple[str | None, RunHalted | None]:
+        """D-035: compare a file the process died while editing with the edit's logged intent.
+
+        Returns a note for attempt_ended, and a RunHalted when the file can't be explained.
+        """
+        edit = a.unfinished_edit
+        if edit is None:
+            return None, None
+        shown = f"{t.folder}/{edit.path}"
+        target = self.run_dir / t.folder / edit.path
+        current = target.read_text() if target.exists() else None
+        if current == edit.before:
+            return f"died during edit_file on {shown}, before the write; the file is unchanged", None
+        if current is not None and sha256(current) == edit.after_sha256:
+            if edit.before is None:
+                target.unlink()
+            else:
+                target.write_text(edit.before)
+            self.emit(ev.ToolRolledBack, task_id=t.task_id, attempt=a.n, path=edit.path,
+                      detail="written but never logged before the process died; restored to its content "
+                             "before the edit" + (" (removed: it didn't exist)" if edit.before is None else ""))
+            return f"died during edit_file on {shown}, after the write; the edit was rolled back", None
+        note = f"died during edit_file on {shown}; the file matches neither its content before that edit nor after it"
+        return note, RunHalted(
+            "stopped", f"{t.task_id} attempt {a.n} {note}",
+            f"Inspect {shown}: the process died while editing it, and something else has changed it since. "
+            f"Put it in the state you want (it was left untouched), then resume.")
 
     def feedback_for(self, t: Task, attempts: list[ev.AttemptState]) -> str | None:
         """What the next brief says about the attempts so far, from the log (D-023, D-027, D-034)."""

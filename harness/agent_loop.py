@@ -23,8 +23,8 @@ from typing import Literal
 
 import anthropic
 
-from harness.events import ApiRetry, EventLog, ModelTurn, NudgeSent, ToolCall
-from harness.tools import Toolbox
+from harness.events import ApiRetry, EventLog, ModelTurn, NudgeSent, ToolCall, ToolStarted
+from harness.tools import Toolbox, sha256
 
 MODEL = "claude-sonnet-5-5"  # chosen by the owner
 MAX_TOKENS = 16_000
@@ -155,7 +155,12 @@ def run_attempt(
                 submission = block.input
                 result, is_error, tb = "Submission received.", False, None
             else:
-                result, is_error, tb = toolbox.execute(block.name, block.input)
+                def journal(path, before, after, tool=block.name):  # D-035: the intent, before the write
+                    ctx.log.append(ToolStarted(
+                        run_id=ctx.run_id, task_id=ctx.task_id, attempt=ctx.attempt, turn=turn,
+                        tool=tool, path=path, before=before, after_sha256=sha256(after),
+                    ))
+                result, is_error, tb = toolbox.execute(block.name, block.input, journal=journal)
             ctx.log.append(ToolCall(
                 run_id=ctx.run_id, task_id=ctx.task_id, attempt=ctx.attempt, turn=turn,
                 tool=block.name, input=block.input, result=result, is_error=is_error,

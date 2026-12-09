@@ -37,7 +37,7 @@ def test_submit_ends_the_attempt_with_its_input_as_the_hand_in(attempt):
     assert result.ended_by == "submitted"
     assert result.submission == {"files": ["a.py"]}
     assert result.turns_used == 2
-    assert [e.type for e in events] == ["model_turn", "tool_call", "model_turn", "tool_call"]
+    assert [e.type for e in events] == ["model_turn", "tool_started", "tool_call", "model_turn", "tool_call"]
     assert [e.tool for e in events if e.type == "tool_call"] == ["edit_file", "submit"]
 
 
@@ -171,3 +171,21 @@ def test_nudges_are_bounded_by_the_turn_limit(attempt):
     result, events, _ = attempt([text_reply() for _ in range(10)], Limits(max_turns=4))
     assert result.ended_by == "turn_limit"
     assert sum(e.type == "nudge_sent" for e in events) == 4
+
+
+# ---------- Write-ahead intent for edits (D-035) ----------
+
+
+def test_an_edits_intent_is_logged_before_the_file_is_written(attempt, tmp_path):
+    (tmp_path / "workspace" / "a.py").write_text("x = 1\n")
+    _, events, _ = attempt([
+        reply(tool_use("edit_file", {"path": "a.py", "old_str": "x = 1", "new_str": "x = 2"})),
+        reply(tool_use("edit_file", {"path": "b.py", "old_str": "", "new_str": "new"})),
+        reply(tool_use("edit_file", {"path": "a.py", "old_str": "missing", "new_str": "y"})),  # fails validation
+        reply(tool_use("submit", {})),
+    ])
+    started = [e for e in events if e.type == "tool_started"]
+    assert [(e.path, e.before) for e in started] == [("a.py", "x = 1\n"), ("b.py", None)]  # none for the failed edit
+    from harness.tools import sha256
+    assert started[0].after_sha256 == sha256("x = 2\n")
+    assert [e.type for e in events[:3]] == ["model_turn", "tool_started", "tool_call"]

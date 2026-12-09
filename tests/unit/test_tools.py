@@ -136,3 +136,15 @@ def test_a_fault_hook_that_raises_is_an_ordinary_tool_error_and_runs_nothing(run
     result, is_error, tb = toolbox.execute("edit_file", {"path": "a.py", "old_str": "", "new_str": "x"})
     assert is_error and result == "OSError: injected" and "Traceback" in tb
     assert not (run_dir / "workspace" / "a.py").exists()
+
+
+def test_the_journal_sees_the_edit_before_it_is_written_and_can_stop_it(implementer, run_dir):  # D-035
+    seen = []
+
+    def journal(path, before, after):
+        seen.append((path, before, after, (run_dir / "workspace" / path).exists()))
+        raise RuntimeError("stop here")
+
+    result, is_error, _ = implementer.execute("edit_file", {"path": "a.py", "old_str": "", "new_str": "x"}, journal)
+    assert seen == [("a.py", None, "x", False)]       # called before the file existed
+    assert is_error and not (run_dir / "workspace" / "a.py").exists()

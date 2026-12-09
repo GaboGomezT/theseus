@@ -12,7 +12,8 @@ from collections import Counter
 from pathlib import Path
 
 from harness import events as ev
-from harness.events import ApiRetry, AttemptState, EventLog, ModelTurn, NudgeSent, RunState, TaskState, replay
+from harness.events import (ApiRetry, AttemptState, EventLog, ModelTurn, NudgeSent, RunState, TaskState, ToolRolledBack,
+                            ToolStarted, replay)
 
 
 def _indent(text: str, prefix: str) -> str:
@@ -42,6 +43,11 @@ def render_attempt(a: AttemptState, max_attempts: int, show_steps: bool) -> list
                 lines.append(f"    [turn {s.turn}] model ({s.stop_reason}, {s.duration_s:.1f}s): {text[:120]}")
             elif isinstance(s, NudgeSent):
                 lines.append(f"    [turn {s.turn}] NUDGE: no tool call, sent back to work")
+            elif isinstance(s, ToolStarted):
+                if s is a.unfinished_edit:  # the intent is only news when no result followed it (D-035)
+                    lines.append(f"    [turn {s.turn}] tool {s.tool} STARTED on {s.path}; no result logged")
+            elif isinstance(s, ToolRolledBack):
+                lines.append(f"    ⟲ ROLLED BACK {s.path}: {s.detail}")
             elif isinstance(s, ApiRetry):
                 lines.append(f"    [turn {s.turn}] API RETRY {s.retry} after {s.error[:100]}; waited {s.wait_s:.0f}s")
                 if s.traceback:
@@ -55,12 +61,16 @@ def render_attempt(a: AttemptState, max_attempts: int, show_steps: bool) -> list
         turns = sum(isinstance(s, ModelTurn) for s in a.steps)
         nudges = sum(isinstance(s, NudgeSent) for s in a.steps)
         retries = sum(isinstance(s, ApiRetry) for s in a.steps)
-        tools = Counter(s.tool for s in a.steps if not isinstance(s, ModelTurn | NudgeSent | ApiRetry))
-        errors = sum(1 for s in a.steps if not isinstance(s, ModelTurn | NudgeSent | ApiRetry) and s.is_error)
+        calls = [s for s in a.steps if s.type == "tool_call"]
+        tools = Counter(s.tool for s in calls)
+        errors = sum(s.is_error for s in calls)
         used = ", ".join(f"{name}×{n}" for name, n in tools.items()) or "none"
         extra = "".join([f"; tool errors: {errors}" if errors else "", f"; nudges: {nudges}" if nudges else "",
                          f"; API retries: {retries}" if retries else ""])
         lines.append(f"    Steps: {turns} model turn{'' if turns == 1 else 's'}; tools: {used}{extra}")
+        for s in a.steps:
+            if isinstance(s, ToolRolledBack):
+                lines.append(f"    ⟲ ROLLED BACK {s.path}: {s.detail}")
 
     if a.tests:
         covered = sorted({t.criterion for t in a.tests.tests})
@@ -140,6 +150,11 @@ def _trail_line(e) -> tuple[str, str | None]:
             return f"tool {e.tool} {flag} ({e.duration_s:.2f}s): {e.result[:100]!r}", e.traceback
         case ev.NudgeSent():
             return "nudge: no tool call, sent back to work", None
+        case ev.ToolStarted():
+            state = "absent" if e.before is None else f"{len(e.before)} chars"
+            return f"tool {e.tool} about to write {e.path} (before: {state})", None
+        case ev.ToolRolledBack():
+            return f"⟲ rolled back {e.path}: {e.detail}", None
         case ev.ApiRetry():
             return f"API retry {e.retry} after {e.error[:100]}; waiting {e.wait_s:.0f}s", e.traceback
         case ev.TestsWritten():
