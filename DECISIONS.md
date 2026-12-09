@@ -813,3 +813,134 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** Known limitation: `run_python` can also write files and has no intent log. The log grows by one copy of each edited file. A crash before the intent is logged needs no handling, because the write hasn't started.
 
 **Defense:** "The log is what the harness believes, so after a crash, resume makes the files agree with it. An edit that landed but was never recorded is undone; one that never landed needs nothing. If the file is in a state neither explains, the harness stops and names it, instead of guessing."
+
+## D-036: M3 expert roster: research is its own role
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A1, A3
+- **Status:** Accepted
+
+**Question:** Which experts does the full Plan → PRD → Spec → Implementation flow have, and which phase does each own?
+
+**Options considered:**
+- (a) One expert per phase: Planner → PRD writer → Spec writer → Test writer → Implementer; every expert reads input files when it needs to (pros: maps directly onto the challenge's flow / cons: research is nobody's job, so an M4 finding has no single owner)
+- (b) A separate researcher: Researcher (Planning: reads files or the web, writes numbered findings `F1…` and the plan) → Product analyst (PRD: requirements `R1…` citing findings) → Architect (Spec: interface and criteria `C1…` citing requirements) → Test writer → Implementer (pros: matches "Research Agent Teams"; M4's trace is F → R → C → API, and M5's dropped requirement is an R that no C cites / cons: Planning merges research and planning, and that needs defending; one more prompt)
+- (c) Minimal: Planner → Analyst (PRD and spec together) → Test writer → Implementer (pros: fewest calls / cons: breaks M5, which needs a PRD → spec handoff to audit)
+
+**Decision:** (b). Five experts: researcher, product analyst, architect, test writer, implementer. The test writer and implementer are unchanged; the architect produces the acceptance criteria that `scenario.py` hand-writes today.
+
+**Rationale:** The owner chose (b), "Separate researcher".
+
+**Consequences:** Each artifact carries IDs that cite the artifact upstream of it, so traceability (M3), the research trail (M4) and the omission check (M5) all follow the same F → R → C chain. Still open: who produces the task list (decision 2), the artifacts' exact shape (3), and how non-code artifacts are accepted (4).
+
+**Defense:** "It's a research team, so research has an owner. Every later artifact cites what it was built from, so a finding can be followed to the code, and a requirement that disappears at a handoff shows up as a missing citation."
+
+"Why does the researcher plan, and not the orchestrator?" "The orchestrator doesn't plan because it's only the interface to the team. It doesn't have the necessary tools and context to plan." (owner)
+
+## D-037: Fixed phases; the spec decides how implementation splits
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A1, A7
+- **Status:** Accepted
+
+**Question:** With five experts (D-036), what does the researcher's plan control, and who produces the task list?
+
+**Options considered:**
+- (a) The pipeline is fixed in code (researcher → analyst → architect → test writer → implementer); the plan is a document the next expert reads (pros: consistent with D-012, resume and replay unchanged, M5 invalidation walks a fixed chain / cons: the plan doesn't drive what runs; one implementer task whatever the size)
+- (b) The plan creates the tasks, and code validates it (roles exist, no cycles, every requirement covered) (pros: agentic, scales / cons: a different graph each run, less predictable demos, M5 invalidation becomes a graph search, more code)
+- (c) Hybrid: phases are fixed up to the spec; the architect's spec lists implementation units, and code expands each unit into its own test writer + implementer pair (pros: predictable phases, fan-out only where the work splits / cons: more code than (a); briefs scoped to a unit)
+
+**Decision:** (c).
+
+**Rationale:** The owner chose (c), "Hybrid".
+
+**Consequences:** The task list is partly dynamic: T1 researcher → T2 analyst → T3 architect are fixed; after the spec is accepted, code creates a test-writer task and an implementer task per unit (the implementer depends on its own unit's tests). Replay has to rebuild tasks that were created at runtime, so their creation is logged as events. Expansion stays deterministic code (D-012): the architect proposes units, and code validates and schedules them. Open: the unit format and its validation (decision 3), how the spec is accepted (decision 4).
+
+**Defense:** "The phases are the process and never change. How the work splits depends on the task, so the expert who designs the interface proposes the units, and the harness checks and schedules them."
+
+## D-038: Artifacts are handed in through a strict `submit`; the harness renders the Markdown
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A1, A5, A7
+- **Status:** Accepted
+
+**Question:** What does each artifact look like, and how are the IDs of the F → R → C chain (D-036) and the units (D-037) carried?
+
+**Options considered:**
+- (a) Markdown files with ID conventions (`- R2 [cites F1]: …`, `## Unit U1`), parsed by code (pros: readable, natural for models / cons: fragile parsing; a badly formatted line looks like a missing citation, which M5 must not confuse with a real omission)
+- (b) A structured hand-in through a strict `submit` schema; the harness validates it and renders `plan.md`, `prd.md`, `spec.md` (pros: the API guarantees the shape (D-021), citations are checkable data, units feed D-037's expansion directly / cons: less free-form prose, bigger schemas, the readable file is derived)
+- (c) Both: free-form Markdown plus a structured index in `submit` (pros: prose and checkable IDs / cons: they can disagree, so one has to win)
+
+**Decision:** (b). The `submit` hand-ins are:
+- researcher: `findings[{id, text, source}]`, `source` = a file path plus a quoted excerpt, and the plan
+- product analyst: `requirements[{id, text, cites: [F…]}]`
+- architect: `units[{id, module, function, signature, criteria[{id, text, cites: [R…]}]}]`
+
+**Rationale:** The owner chose (b), "Structured submit".
+
+**Consequences:** The structured hand-in is the source of truth; the Markdown files are views of it. The architect's criteria replace the `Criterion` lists `scenario.py` hand-writes today. Exact field lists are settled when each expert is written. How a hand-in is accepted is decision 4.
+
+**Defense:** "Traceability runs on data, not on parsing prose. A citation is either in the hand-in or it isn't, so a missing link is a real finding, never a formatting accident. The reasoning is in the text fields and in each expert's log trail."
+
+## D-039: Plan, PRD and spec are accepted by deterministic rules V1–V5; the LLM content review comes in M5
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A5, A7
+- **Status:** Accepted
+
+**Question:** The strict schema (D-038) guarantees each hand-in's shape. What else must a plan, PRD or spec pass before the next phase starts?
+
+**Options considered:**
+- Rules available: **V1** IDs are unique and carry the right prefix (F, R, U, C); **V2** every citation names an ID that exists upstream; **V3** a finding's quoted excerpt appears word for word in the cited file; **V4** units have valid, unique module and function names, and each has at least one criterion; **V5** every requirement is cited by at least one criterion
+- (a) Rules only (pros: reproducible, cheap, D-022 style / cons: a criterion can cite a requirement and still misstate it)
+- (b) Rules plus an LLM content review now (pros: catches semantic drift now / cons: judgment calls, cost, pulls M5's auditor design into M3)
+- (c) Rules now; the LLM content review is deferred to M5 (pros: M3 stays about flow and traceability / cons: until M5, a citation is assumed to be faithful)
+
+**Decision:** (c), including V5.
+
+**Rationale:** "We want to assure that all our requirements are being translated into criterions. We can defer fixing the scenario where we drop a requirement to test the system's audit feedback loop."
+
+**Consequences:** A spec that drops a requirement entirely is rejected at T3, so M5's planned scenario ("the spec drops date filtering") no longer reaches implementation. Redefining the M5 scenario is deferred to M5 (one candidate: a criterion cites the requirement but leaves out part of it, which only a content review can catch). Until M5, a citation is evidence that a requirement was considered, not proof it was translated faithfully.
+
+**Defense:** "No requirement can disappear between the PRD and the spec without the audit naming it. Whether a criterion says the *right* thing about its requirement is a judgment, and that's the LLM auditor's job in M5."
+
+## D-040: Web research goes through our own `fetch_url`, which snapshots each page for V3
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A1, A5, A7
+- **Status:** Accepted
+
+**Question:** The researcher can also search the web (D-036), and web findings need a source too. V3 (D-039) checks a file excerpt word for word, but a live page can change or disappear between reading and auditing. What does a web excerpt get checked against?
+
+**Options considered:**
+- (a) Our own `fetch_url` tool fetches the page, extracts its text, stores a snapshot in the run and logs its hash. A web source is `url` + `excerpt`, and V3 checks the excerpt against the snapshot. The model finds pages with the provider's server-side web search; only pages read through `fetch_url` can be cited (pros: V3 holds for the web too; the audit is reproducible; fetching sits inside our harness, so M7 can restrict hosts / cons: one more tool to build, and search depends on a provider feature)
+- (b) The provider's server-side search and fetch tools only; V3 checks against the logged tool output (pros: no fetch code / cons: research evidence depends on a library's output format; weaker for A7)
+- (c) Web findings carry a URL, skip V3 and are marked unverified (pros: least work / cons: a made-up web finding passes the audit and can shape the spec)
+
+**Decision:** (a).
+
+**Rationale:** The owner chose (a), "Own fetch tool".
+
+**Consequences:** A finding's source is either an input file or a URL that the researcher fetched during this run. Citing a URL that was never fetched is a V3 failure. The run folder keeps the page snapshots, so the audit never re-fetches.
+
+**Defense:** "Every finding is verifiable, from a file or from the web. A web quote is checked against the exact page text the researcher read, which we stored, not against whatever the site serves today."
+
+## D-041: `fetch_url` turns HTML into text with the standard library
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A1, A7
+- **Status:** Accepted
+
+**Question:** `fetch_url` (D-040) stores a page's text as the snapshot V3 checks. How is HTML turned into text?
+
+**Options considered:**
+- (a) The standard library's `html.parser`: drop scripts and styles, keep the visible text (pros: no new dependency, ~30 lines of our own code / cons: cruder text; navigation and other boilerplate stay in)
+- (b) A library such as `trafilatura` (pros: cleaner article text / cons: a new dependency, and A7 asks libraries to stay at the LLM layer)
+
+**Decision:** (a).
+
+**Rationale:** The owner chose (a), "Standard library".
+
+**Consequences:** Snapshots may include page boilerplate. That only affects how readable excerpts are; V3 checks against the same text the researcher read, so it stays exact.
+
+**Defense:** "The model reads exactly the text we store, so a quote is either in it or not. A nicer extractor would make pages easier to read, not the check more correct."

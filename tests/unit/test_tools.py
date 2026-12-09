@@ -1,10 +1,12 @@
 """Per-expert toolbox confined to its own folder (D-014, D-016)."""
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from harness.tools import Toolbox
+from harness.tools import Toolbox, html_to_text, sha256
 
 ALL = ["read_file", "list_files", "edit_file", "run_python"]
 
@@ -148,3 +150,88 @@ def test_the_journal_sees_the_edit_before_it_is_written_and_can_stop_it(implemen
     result, is_error, _ = implementer.execute("edit_file", {"path": "a.py", "old_str": "", "new_str": "x"}, journal)
     assert seen == [("a.py", None, "x", False)]       # called before the file existed
     assert is_error and not (run_dir / "workspace" / "a.py").exists()
+
+
+# ---------- fetch_url (D-040, D-041) ----------
+
+PAGES = {
+    "/codes": ("text/html; charset=utf-8",
+               "<html><head><title>T</title><style>p{color:red}</style></head>"
+               "<body><h1>Legacy codes</h1><script>var x=1;</script>"
+               "<p>Code   <b>P</b> means &quot;paid&quot;.</p></body></html>"),
+    "/data.json": ("application/json", '{"status": "P"}'),
+    "/logo.png": ("image/png", "\x89PNG"),
+}
+
+
+class _Pages(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path not in PAGES:
+            self.send_error(404)
+            return
+        ctype, body = PAGES[self.path]
+        data = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):  # keep test output quiet
+        pass
+
+
+@pytest.fixture(scope="module")
+def site():
+    server = HTTPServer(("127.0.0.1", 0), _Pages)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+@pytest.fixture
+def researcher(tmp_path):
+    (tmp_path / "research").mkdir()
+    return Toolbox(tmp_path / "research", ["read_file", "fetch_url"], web_dir=tmp_path / "web")
+
+
+def test_html_to_text_keeps_visible_text_only():
+    text = html_to_text(PAGES["/codes"][1])
+    assert text == 'Legacy codes\nCode P means "paid".'
+
+
+def test_fetch_stores_the_text_the_model_reads(researcher, site, tmp_path):
+    seen = []
+    result, is_error, _ = researcher.execute(
+        "fetch_url", {"url": f"{site}/codes"}, fetched=lambda *a: seen.append(a),
+    )
+    assert not is_error, result
+    url, digest, snapshot = seen[0]
+    assert url == f"{site}/codes"
+    assert digest == sha256(result)
+    assert snapshot == tmp_path / "web" / f"{digest}.txt"
+    assert snapshot.read_text() == result  # V3 checks the exact text the model saw
+
+
+def test_snapshots_are_outside_the_researchers_folder(researcher, site):
+    researcher.execute("fetch_url", {"url": f"{site}/codes"})
+    assert "denied" in denied(researcher, "read_file", {"path": "../web"})
+
+
+def test_json_is_stored_as_is(researcher, site):
+    assert ok(researcher, "fetch_url", {"url": f"{site}/data.json"}) == '{"status": "P"}'
+
+
+@pytest.mark.parametrize("url, message", [
+    ("file:///etc/passwd", "only http(s) URLs"),
+    ("/logo.png", "not a text page"),
+    ("/missing", "404"),
+])
+def test_fetch_errors_go_back_to_the_model(researcher, site, url, message):
+    full = url if url.startswith("file:") else f"{site}{url}"
+    assert message in denied(researcher, "fetch_url", {"url": full})
+
+
+def test_fetch_url_requires_a_snapshot_folder(tmp_path):
+    with pytest.raises(ValueError, match="web_dir"):
+        Toolbox(tmp_path, ["fetch_url"])

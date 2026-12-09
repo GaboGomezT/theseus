@@ -23,7 +23,7 @@ from typing import Literal
 
 import anthropic
 
-from harness.events import ApiRetry, EventLog, ModelTurn, NudgeSent, ToolCall, ToolStarted
+from harness.events import ApiRetry, EventLog, ModelTurn, NudgeSent, ToolCall, ToolStarted, WebFetched
 from harness.tools import Toolbox, sha256
 
 MODEL = "claude-sonnet-5-5"  # chosen by the owner
@@ -160,7 +160,12 @@ def run_attempt(
                         run_id=ctx.run_id, task_id=ctx.task_id, attempt=ctx.attempt, turn=turn,
                         tool=tool, path=path, before=before, after_sha256=sha256(after),
                     ))
-                result, is_error, tb = toolbox.execute(block.name, block.input, journal=journal)
+                def fetched(url, digest, _snapshot):  # D-040: which page text a web finding may quote
+                    ctx.log.append(WebFetched(
+                        run_id=ctx.run_id, task_id=ctx.task_id, attempt=ctx.attempt, turn=turn,
+                        url=url, sha256=digest,
+                    ))
+                result, is_error, tb = toolbox.execute(block.name, block.input, journal=journal, fetched=fetched)
             ctx.log.append(ToolCall(
                 run_id=ctx.run_id, task_id=ctx.task_id, attempt=ctx.attempt, turn=turn,
                 tool=block.name, input=block.input, result=result, is_error=is_error,

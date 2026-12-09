@@ -189,3 +189,22 @@ def test_an_edits_intent_is_logged_before_the_file_is_written(attempt, tmp_path)
     from harness.tools import sha256
     assert started[0].after_sha256 == sha256("x = 2\n")
     assert [e.type for e in events[:3]] == ["model_turn", "tool_started", "tool_call"]
+
+
+def test_a_fetched_page_is_logged_before_its_tool_call(tmp_path, monkeypatch):
+    """D-040: the log names every page a web finding may quote. The fetch itself is tested in test_tools."""
+    (tmp_path / "research").mkdir()
+
+    def fake_fetch(self, input, fetched=None):
+        fetched(input["url"], "abc123", tmp_path / "web" / "abc123.txt")
+        return "page text"
+
+    monkeypatch.setattr(Toolbox, "fetch_url", fake_fetch)
+    log = EventLog(tmp_path / "run", "r1")
+    toolbox = Toolbox(tmp_path / "research", ["fetch_url"], web_dir=tmp_path / "web")
+    client = FakeClient([reply(tool_use("fetch_url", {"url": "https://example.com"})), reply(tool_use("submit", {}))])
+    run_attempt(client, AttemptContext(log, "r1", "T1", 1), ExpertConfig("sys", SUBMIT), toolbox, "brief", Limits())
+
+    events = log.read()
+    assert [e.type for e in events[:3]] == ["model_turn", "web_fetched", "tool_call"]
+    assert (events[1].url, events[1].sha256, events[1].task_id) == ("https://example.com", "abc123", "T1")

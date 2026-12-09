@@ -217,6 +217,18 @@ class ToolRolledBack(EventBase):
     detail: str
 
 
+class WebFetched(EventBase):
+    """A web page was fetched and its text stored as runs/<id>/web/<sha256>.txt (D-040).
+    A web finding may only quote a page with one of these events (V3)."""
+
+    type: Literal["web_fetched"] = "web_fetched"
+    task_id: str
+    attempt: int
+    turn: int
+    url: str
+    sha256: str                  # of the stored text; also the snapshot's file name
+
+
 class NudgeSent(EventBase):
     """The model replied without calling a tool, so the harness sent it back to work (D-021)."""
 
@@ -262,7 +274,8 @@ Event = Annotated[
     | NudgeSent
     | ApiRetry
     | ToolStarted
-    | ToolRolledBack,
+    | ToolRolledBack
+    | WebFetched,
     Field(discriminator="type"),
 ]
 
@@ -330,7 +343,7 @@ class AttemptState(BaseModel):
     brief: str
     started_at: datetime | None = None
     faults: list[FaultInjected] = []
-    steps: list[ModelTurn | ToolCall | NudgeSent | ApiRetry | ToolStarted | ToolRolledBack] = []
+    steps: list[ModelTurn | ToolCall | NudgeSent | ApiRetry | ToolStarted | ToolRolledBack | WebFetched] = []
     tests: TestsWritten | None = None       # test-writer attempts only
     ended_by: str | None = None             # None while running; "harness_error" if our code failed (D-028)
     turns_used: int = 0
@@ -443,7 +456,7 @@ def replay(events: list[Event]) -> RunState:
                 t.attempts.append(AttemptState(n=e.attempt, expert=e.expert, brief=e.brief, started_at=e.ts))
             case FaultInjected():
                 attempt(e.task_id, e.attempt).faults.append(e)
-            case ModelTurn() | ToolCall() | NudgeSent() | ApiRetry() | ToolStarted() | ToolRolledBack():
+            case ModelTurn() | ToolCall() | NudgeSent() | ApiRetry() | ToolStarted() | ToolRolledBack() | WebFetched():
                 attempt(e.task_id, e.attempt).steps.append(e)
             case TestsWritten():
                 attempt(e.task_id, e.attempt).tests = e

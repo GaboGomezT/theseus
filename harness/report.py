@@ -13,7 +13,7 @@ from pathlib import Path
 
 from harness import events as ev
 from harness.events import (ApiRetry, AttemptState, EventLog, ModelTurn, NudgeSent, RunState, TaskState, ToolRolledBack,
-                            ToolStarted, replay)
+                            ToolStarted, WebFetched, replay)
 
 
 def _indent(text: str, prefix: str) -> str:
@@ -48,6 +48,8 @@ def render_attempt(a: AttemptState, max_attempts: int, show_steps: bool) -> list
                     lines.append(f"    [turn {s.turn}] tool {s.tool} STARTED on {s.path}; no result logged")
             elif isinstance(s, ToolRolledBack):
                 lines.append(f"    ⟲ ROLLED BACK {s.path}: {s.detail}")
+            elif isinstance(s, WebFetched):
+                lines.append(f"    [turn {s.turn}] fetched {s.url} → web/{s.sha256[:12]}….txt")
             elif isinstance(s, ApiRetry):
                 lines.append(f"    [turn {s.turn}] API RETRY {s.retry} after {s.error[:100]}; waited {s.wait_s:.0f}s")
                 if s.traceback:

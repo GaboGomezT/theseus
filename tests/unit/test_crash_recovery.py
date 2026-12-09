@@ -36,15 +36,15 @@ CHILD = textwrap.dedent('''
     boundary = {boundary!r}
     original = tools.Toolbox.execute
 
-    def execute(self, name, input, journal=None):
+    def execute(self, name, input, journal=None, fetched=None):
         if input != NOTE:
-            return original(self, name, input, journal)
+            return original(self, name, input, journal, fetched)
         if boundary == "before_write":
             def stop_after_intent(*args):
                 journal(*args)
                 os._exit({code})      # the intent is on disk; the write never starts
-            return original(self, name, input, stop_after_intent)
-        original(self, name, input, journal)
+            return original(self, name, input, stop_after_intent, fetched)
+        original(self, name, input, journal, fetched)
         os._exit({code})              # the write happened; the tool_call is never logged
 
     tools.Toolbox.execute = execute
