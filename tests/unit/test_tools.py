@@ -26,13 +26,13 @@ def implementer(run_dir):
 
 
 def ok(toolbox, name, input):
-    result, is_error = toolbox.execute(name, input)
+    result, is_error, _ = toolbox.execute(name, input)
     assert not is_error, result
     return result
 
 
 def denied(toolbox, name, input):
-    result, is_error = toolbox.execute(name, input)
+    result, is_error, _ = toolbox.execute(name, input)
     assert is_error
     return result
 
@@ -110,3 +110,19 @@ def test_run_python_does_not_pass_secrets_to_the_script(implementer, monkeypatch
 def test_run_python_only_runs_python_files(implementer):
     ok(implementer, "edit_file", {"path": "notes.txt", "old_str": "", "new_str": "hello"})
     assert "not a Python file" in denied(implementer, "run_python", {"path": "notes.txt"})
+
+
+# ---------- Errors and tracebacks (D-028) ----------
+
+
+def test_a_tool_exception_gives_the_model_a_message_and_the_log_a_traceback(implementer):
+    result, is_error, tb = implementer.execute("read_file", {"path": "missing.py"})
+    assert is_error
+    assert result.startswith("FileNotFoundError:")
+    assert "Traceback" not in result
+    assert tb.startswith("Traceback") and "FileNotFoundError" in tb
+
+
+def test_an_unavailable_tool_is_an_error_without_a_traceback(run_dir):
+    result, is_error, tb = Toolbox(run_dir / "workspace", ["read_file"]).execute("run_python", {"path": "a.py"})
+    assert is_error and tb is None

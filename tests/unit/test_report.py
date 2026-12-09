@@ -2,7 +2,8 @@
 
 from harness.events import replay
 from harness.report import render_run
-from tests.unit.test_events import run1_events
+from harness import events as ev
+from tests.unit.test_events import R, run1_events
 
 
 def test_report_shows_brief_evidence_feedback_and_reasons():
@@ -24,3 +25,22 @@ def test_report_summarizes_steps_by_default_and_lists_them_on_request():
     detailed = render_run(run, show_steps=True)
     assert "[turn 1] tool edit_file" in detailed
     assert "[turn 2] NUDGE" in detailed
+
+
+def test_report_shows_run_next_action_harness_errors_retries_and_tool_tracebacks():  # D-028
+    events = run1_events()[:12] + [  # T2 attempt 1 is running, after an edit_file call
+        ev.ToolCall(run_id=R, task_id="T2", attempt=1, turn=2, tool="read_file", input={}, result="FileNotFoundError: x",
+                    is_error=True, duration_s=0.1, traceback="Traceback (most recent call last):\nFileNotFoundError: x"),
+        ev.ApiRetry(run_id=R, task_id="T2", attempt=1, turn=3, retry=1, error="OverloadedError: 529", wait_s=2),
+        ev.HarnessError(run_id=R, task_id="T2", attempt=1, traceback="Traceback (most recent call last):\nKeyError: 'x'"),
+        ev.RunEnded(run_id=R, status="stopped", reason="harness error", next_action="Fix the bug, then resume."),
+    ]
+    run = replay(events)
+    text = render_run(run)
+    assert "NEXT ACTION: Fix the bug, then resume." in text
+    assert "HARNESS ERROR in T2 attempt 1:" in text and "  ! KeyError: 'x'" in text
+    assert "a bug in the harness cut this attempt short" in text
+    assert "tool errors: 1" in text and "API retries: 1" in text
+    detailed = render_run(run, show_steps=True)
+    assert "[turn 3] API RETRY 1 after OverloadedError: 529; waited 2s" in detailed
+    assert "      ! FileNotFoundError: x" in detailed

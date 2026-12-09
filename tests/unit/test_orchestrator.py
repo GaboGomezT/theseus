@@ -3,7 +3,8 @@
 from harness.agent_loop import Limits
 from harness.orchestrator import Orchestrator, Scenario
 from tests.scenarios.filter_orders import scenario as filter_orders
-from tests.unit.fakes import FakeClient, reply, text_reply, tool_use
+from harness import orchestrator as orchestrator_module
+from tests.unit.fakes import FakeClient, api_error, reply, text_reply, tool_use
 
 SUITE = '''import json, pathlib
 import pytest
@@ -49,7 +50,8 @@ def write_and_submit(path, content, **submit_extra):
 
 def run(tmp_path, variant, script, **kwargs):
     client = FakeClient(script)
-    orch = Orchestrator(client, Scenario.load(filter_orders, variant), runs_root=tmp_path, run_id="r1", **kwargs)
+    orch = Orchestrator(client, Scenario.load(filter_orders, variant), runs_root=tmp_path, run_id="r1",
+                        sleep=lambda s: None, **kwargs)
     return orch.run(), client
 
 
@@ -283,3 +285,57 @@ def test_corrupt_output_breaks_every_audit_copy_but_never_the_workspace(tmp_path
     assert all([f.fault for f in a.faults] == ["corrupt-output"] for a in t2.attempts)
     assert (tmp_path / "r1" / "workspace" / "filter_orders.py").read_text() == CORRECT
     assert "return []" in (tmp_path / "r1" / "audit" / "T2-attempt-3" / "filter_orders.py").read_text()
+
+
+# ---------- Failure policy (D-028) ----------
+
+
+def test_an_api_outage_interrupts_the_run_without_using_up_attempts(tmp_path):
+    script = write_and_submit("test_orders.py", SUITE) + [api_error(529)] * 5   # T2's first call never succeeds
+    state, client = run(tmp_path, "retry", script)
+
+    assert state.status == "interrupted"
+    assert "T2 attempt 1: api_unavailable (OverloadedError" in state.reason
+    assert "Resume the run" in state.next_action
+    t2 = state.tasks["T2"]
+    assert t2.status == "running"                  # not stopped: nothing was decided about the task
+    assert [a.ended_by for a in t2.attempts] == ["api_unavailable"]
+    assert sum(s.type == "api_retry" for s in t2.attempts[0].steps) == 4
+    assert len(client.requests) == 2 + 5           # T1's two turns; T2's one call, tried 5 times; no attempt 2
+
+
+def test_a_refused_api_request_stops_the_run_with_what_to_check(tmp_path):
+    state, _ = run(tmp_path, "retry", [api_error(401)])
+
+    assert state.status == "stopped"
+    assert "T1 attempt 1: api_rejected (AuthenticationError: HTTP 401)" in state.reason
+    assert "Check the API key" in state.next_action
+    assert [a.ended_by for a in state.tasks["T1"].attempts] == ["api_rejected"]
+    assert state.tasks["T2"].attempts == []
+
+
+def test_a_harness_bug_during_an_attempt_stops_the_run_and_is_not_blamed_on_the_expert(tmp_path):
+    state, _ = run(tmp_path, "retry", [RuntimeError("bug in our code")])
+
+    assert state.status == "stopped"
+    assert state.reason == "harness error in T1 attempt 1: RuntimeError: bug in our code"
+    assert "Fix the bug shown in the traceback" in state.next_action
+    [err] = state.harness_errors
+    assert (err.task_id, err.attempt) == ("T1", 1)
+    assert "Traceback" in err.traceback and "RuntimeError: bug in our code" in err.traceback
+    a = state.tasks["T1"].attempts[0]
+    assert a.ended_by == "harness_error" and a.audit is None
+    assert state.tasks["T1"].status == "running"   # no verdict on the expert's work
+
+
+def test_a_harness_bug_in_the_auditor_is_logged_after_the_attempt_ended(tmp_path, monkeypatch):
+    def broken_audit(*args, **kwargs):
+        raise KeyError("missing field")
+
+    monkeypatch.setattr(orchestrator_module, "audit_test_suite", broken_audit)
+    state, _ = run(tmp_path, "retry", write_and_submit("test_orders.py", SUITE))
+
+    assert state.status == "stopped"
+    assert state.reason.startswith("harness error in T1 attempt 1: KeyError")
+    assert state.tasks["T1"].attempts[0].ended_by == "submitted"   # the expert did hand in
+    assert "broken_audit" in state.harness_errors[0].traceback

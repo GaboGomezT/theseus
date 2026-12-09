@@ -6,6 +6,9 @@ rules for accept / retry / stop are D-023.
 """
 
 import shutil
+import time
+import traceback
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,8 +27,22 @@ MAX_ATTEMPTS = 3  # D-004
 ENDING_NOTES = {  # D-023: the note a retry brief gets when the previous attempt didn't reach an audit
     "turn_limit": "Your previous attempt ran out of turns without calling submit. Your work is still in your workspace.",
     "timeout": "Your previous attempt ran out of time without calling submit. Your work is still in your workspace.",
-    "error": "Your previous attempt was interrupted by an error. Your work is still in your workspace.",
 }
+
+# D-028: API failures only a person (or time) can fix end the run; they are never charged to the expert.
+API_HALTS = {
+    "api_unavailable": ("interrupted", "The API stayed unavailable after every retry. Resume the run when it is back."),
+    "api_rejected": ("stopped", "The API refused the request. Check the API key or the request, then resume."),
+}
+HARNESS_BUG_ACTION = "A bug in the harness stopped the run. Fix the bug shown in the traceback, then resume."
+
+
+class RunHalted(Exception):
+    """Ends the run early for a reason outside the expert's work (D-028)."""
+
+    def __init__(self, status: str, reason: str, next_action: str):
+        super().__init__(reason)
+        self.status, self.reason, self.next_action = status, reason, next_action
 
 
 @dataclass
@@ -76,8 +93,10 @@ class Orchestrator:
         max_attempts: int = MAX_ATTEMPTS,
         limits: Limits = Limits(),
         run_id: str | None = None,
+        sleep: Callable[[float], None] = time.sleep,  # waits between API retries; tests pass a recorder
     ):
         self.client = client
+        self.sleep = sleep
         self.scenario = scenario
         self.max_attempts = max_attempts
         self.limits = limits
@@ -89,6 +108,7 @@ class Orchestrator:
             Task("T2", IMPLEMENTER, folder="workspace", depends_on=["T1"]),
         ]
         self.accepted_suite: tuple[Path, list[str]] | None = None  # T1's audit folder + test files
+        self.current: tuple[str, int] | None = None  # (task, attempt) in progress, to locate a harness error
 
     def emit(self, event_class, **fields):
         return self.log.append(event_class(run_id=self.run_id, **fields))
@@ -103,13 +123,25 @@ class Orchestrator:
             self.emit(ev.TaskCreated, task_id=t.task_id, expert=t.expert.role, goal=s.goal,
                       criteria=s.criteria, depends_on=t.depends_on)
 
-        # Tasks are in dependency order, so the first stopped task blocks everything after it (D-023).
-        for i, t in enumerate(self.tasks):
-            if not self.run_task(t):
-                not_started = [x.task_id for x in self.tasks[i + 1:]]
-                reason = f"{t.task_id} stopped" + (f"; {', '.join(not_started)} not started" if not_started else "")
-                self.emit(ev.RunEnded, status="stopped", reason=reason)
-                return ev.replay(self.log.read())
+        try:
+            # Tasks are in dependency order, so the first stopped task blocks everything after it (D-023).
+            for i, t in enumerate(self.tasks):
+                if not self.run_task(t):
+                    not_started = [x.task_id for x in self.tasks[i + 1:]]
+                    reason = f"{t.task_id} stopped" + (f"; {', '.join(not_started)} not started" if not_started else "")
+                    self.emit(ev.RunEnded, status="stopped", reason=reason)
+                    return ev.replay(self.log.read())
+        except RunHalted as h:
+            self.emit(ev.RunEnded, status=h.status, reason=h.reason, next_action=h.next_action)
+            return ev.replay(self.log.read())
+        except Exception as e:
+            # D-028: a bug in our own code. Log it with its traceback and stop; the expert isn't blamed.
+            task_id, attempt = self.current or (None, None)
+            self.emit(ev.HarnessError, task_id=task_id, attempt=attempt, traceback=traceback.format_exc())
+            where = f" in {task_id} attempt {attempt}" if task_id else ""
+            self.emit(ev.RunEnded, status="stopped", reason=f"harness error{where}: {type(e).__name__}: {e}",
+                      next_action=HARNESS_BUG_ACTION)
+            return ev.replay(self.log.read())
 
         self.emit(ev.RunEnded, status="completed", reason="all tasks accepted")
         return ev.replay(self.log.read())
@@ -134,13 +166,14 @@ class Orchestrator:
 
         for n in range(1, self.max_attempts + 1):
             brief = t.expert.build_brief(s.goal, brief_criteria, feedback)
+            self.current = (t.task_id, n)
             self.emit(ev.AttemptStarted, task_id=t.task_id, attempt=n, expert=t.expert.role, brief=brief)
             for c in sorted(dropped):
                 self.emit(ev.FaultInjected, task_id=t.task_id, attempt=n, fault="drop-criterion",
                           detail=f"{c} removed from the implementer brief")
 
             ctx = AttemptContext(self.log, self.run_id, t.task_id, n)
-            result = run_attempt(self.client, ctx, t.expert.config, toolbox, brief, self.limits)
+            result = run_attempt(self.client, ctx, t.expert.config, toolbox, brief, self.limits, self.sleep)
             submission = result.submission or {}
             files = submission.get("files", [])
             last_summary = submission.get("summary", last_summary)
@@ -149,6 +182,9 @@ class Orchestrator:
                       turns_used=result.turns_used, elapsed_s=result.elapsed_s,
                       output_ref=", ".join(files) or None, error=result.error)
 
+            if result.ended_by in API_HALTS:
+                status, next_action = API_HALTS[result.ended_by]
+                raise RunHalted(status, f"{t.task_id} attempt {n}: {result.ended_by} ({result.error})", next_action)
             if result.ended_by != "submitted":
                 feedback = ENDING_NOTES[result.ended_by]
                 history.append(f"attempt {n}: {result.ended_by}")

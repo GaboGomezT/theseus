@@ -43,7 +43,16 @@ def run1_events() -> list:
 # ---------- Serialization ----------
 
 
-@pytest.mark.parametrize("event", run1_events(), ids=lambda e: e.type)
+M2_EVENTS = [  # D-028
+    ev.ApiRetry(run_id=R, task_id="T2", attempt=1, turn=1, retry=1, error="OverloadedError: 529", wait_s=2),
+    ev.HarnessError(run_id=R, task_id="T2", attempt=1, traceback="Traceback ...\nKeyError: 'x'"),
+    ev.RunEnded(run_id=R, status="interrupted", reason="api down", next_action="resume when it is back"),
+    ev.ToolCall(run_id=R, task_id="T2", attempt=1, turn=1, tool="read_file", input={}, result="FileNotFoundError: x",
+                is_error=True, duration_s=0.1, traceback="Traceback ...\nFileNotFoundError: x"),
+]
+
+
+@pytest.mark.parametrize("event", run1_events() + M2_EVENTS, ids=lambda e: e.type)
 def test_every_event_round_trips_through_json_as_its_own_class(event):
     back = ev.parse_event(event.model_dump_json())
     assert type(back) is type(event)
@@ -155,3 +164,31 @@ def test_task_created_twice_is_rejected():
     events = run1_events()[:2] + [run1_events()[1]]
     with pytest.raises(ev.ReplayError, match="created twice"):
         ev.replay(events)
+
+
+# ---------- Failure policy (D-028) ----------
+
+
+def test_replay_marks_an_attempt_cut_short_by_a_harness_bug_without_blaming_the_expert():
+    events = run1_events()[:9] + [  # T2 attempt 1 is running
+        ev.HarnessError(run_id=R, task_id="T2", attempt=1, traceback="Traceback ...\nKeyError: 'x'"),
+        ev.RunEnded(run_id=R, status="stopped", reason="harness error", next_action="fix the bug"),
+    ]
+    run = ev.replay(events)
+    assert run.status == "stopped" and run.next_action == "fix the bug"
+    assert [e.traceback for e in run.harness_errors] == ["Traceback ...\nKeyError: 'x'"]
+    a = run.tasks["T2"].attempts[0]
+    assert a.ended_by == "harness_error" and "KeyError" in a.error
+
+
+def test_replay_keeps_how_an_attempt_ended_when_the_bug_comes_after_it():
+    events = run1_events()[:14] + [  # T2 attempt 1 has ended (submitted)
+        ev.HarnessError(run_id=R, task_id="T2", attempt=1, traceback="Traceback ..."),
+    ]
+    a = ev.replay(events).tasks["T2"].attempts[0]
+    assert a.ended_by == "submitted" and a.error is None
+
+
+def test_replay_puts_api_retries_among_the_attempts_steps():
+    events = run1_events()[:9] + [M2_EVENTS[0]]
+    assert ev.replay(events).tasks["T2"].attempts[0].steps[-1].type == "api_retry"

@@ -633,3 +633,97 @@ main.py            # CLI: start a run, print a run's record
 **Consequences:** No pattern in test results can stop a solvable task early. Real conflicts (C3/C5) run to the limit, which costs up to 3 attempts. The `impossible` variant expects 3 attempts and a `next_action` naming C3 and C5. Stopping early on a conflict waits for evidence that can show one: the LLM auditor judging the criteria as written (D-013), or asking the user mid-task (D-017 note, M6).
 
 **Defense:** "A conflict is a property of the requirements, not of an expert's attempts. Test results can't separate a contradiction from a regression, so the harness never stops on that basis. It tells the expert what to keep and what it broke, and gives the decision to the user when the attempts run out."
+
+## D-028: Failure policy: who handles each kind of failure
+- **Date:** 2026-12-08
+- **Milestone:** M2
+- **Requirements:** A4, A7
+- **Status:** Accepted
+
+**Question:** Which failures go back to the model, which are retried by code, and which stop the run? In M1, every failure other than a tool error ended the attempt as `error` and used up one of the task's attempts. That included API outages, a refused request, and bugs in our own code. The SDK's own retries weren't logged.
+
+**Options considered:**
+- (a) Keep M1's behaviour: the SDK retries quietly, and any failure ends the attempt as `error` and counts toward the limit (pros: no new code / cons: the retries are invisible and aren't our code (A7), an outage or a bad API key uses up every attempt, and our bugs are blamed on the expert)
+- (b) Sort failures by who can fix them: the model fixes tool errors, our code retries brief API problems, and the run stops on anything only a person can fix
+
+**Decision:** (b):
+- **The model handles tool errors**, as in M1, as an `is_error` tool result. The `tool_call` event now also records the traceback.
+- **Code retries brief API problems** (429, 408, 409, 5xx including 529, network errors).
+  - The SDK's retries are off (`max_retries=0`), and the retry loop is ours.
+  - There are up to 4 retries, waiting 2, 4, 8 and 16 s. Each one is logged as an `api_retry` event.
+  - Retries don't count as turns, and they stay within the attempt's 5-minute budget. A wait that would go past the budget ends the attempt as `timeout`.
+- **The run stops** in three cases. None of them is charged to the expert as an attempt:
+  - Retries run out: the run ends `interrupted` and can be resumed (D-029).
+  - The API refuses the request (other 4xx, such as 401 or 400): the run ends `stopped` with the next action "check the API key or the request".
+  - A bug in our code: the traceback is logged in a `harness_error` event, and the run ends `stopped` with the next action "fix the bug shown in the traceback".
+- An attempt can no longer end as `error`.
+
+**Rationale:** The owner accepted the recommendation.
+
+**Consequences:** The `attempt_ended` values are now `submitted`, `turn_limit`, `timeout`, `api_unavailable` and `api_rejected`. `run_ended` gains the status `interrupted` and a `next_action`. Run logs written by M1 that contain `ended_by: "error"` can't be read any more.
+
+**Defense:** "The model gets what it can fix: tool errors, with the message. Code retries what time fixes, the API being busy, and logs every retry. The run stops on what only a person can fix: an outage that outlasts the retries, a refused request, or a bug in the harness. None of those is charged to the expert as a failed attempt."
+
+## D-029: A run that died is resumed from the last thing saved in its log
+- **Date:** 2026-12-08
+- **Milestone:** M2
+- **Requirements:** A4, A7
+- **Status:** Accepted
+
+**Question:** What does the harness believe about a task that died mid-attempt, and how does a run continue?
+
+**Options considered:**
+- (1) No resume: `show` marks the run `interrupted`, with the next action "re-run" (pros: least code / cons: all the work done so far is thrown away)
+- (2) `resume` logs the dead attempt as interrupted, counts it, and starts a new attempt from the folder as it is (D-020) (pros: simple / cons: wastes an attempt even when the work had already been handed in)
+- (3) `resume` picks up from the last thing saved in the log: before `submit`, it works like (2); after `submit` but before the audit, it audits the submission from the log, and no expert attempt is spent
+
+**Decision:** (3), as a new `main.py resume runs/<id>` command.
+- An interrupted attempt counts toward the limit, so repeated crashes can't loop forever.
+- Tool calls in the log are never run again, so an edit is applied only once.
+- A task is accepted only after an `audit_completed` with the verdict `accept`.
+- The audit is safe to run twice because it always works in a fresh copy.
+
+**Rationale:** The owner accepted the recommendation.
+
+**Consequences:** `resume` has to tell each crash point apart from the log alone. A half-written last line in the log (possible only with a machine crash or a full disk) was considered and left out on purpose: the owner judged it not relevant.
+
+**Defense:** "The log is what the harness believes. Work in the log is never redone by replaying it. An attempt that died before handing in is counted and replaced. One that died after handing in just gets its audit, and nothing is accepted without one."
+
+## D-030: M2 failures are staged with three faults
+- **Date:** 2026-12-08
+- **Milestone:** M2
+- **Requirements:** A4, E
+- **Status:** Accepted
+
+**Question:** How are tool exceptions, API failures and crashes shown on demand?
+
+**Decision:** Three new faults, each recorded with `fault_injected` (D-002) and each a `filter_orders` variant with an expected outcome:
+- `tool-exception:edit_file`: the first `edit_file` call raises an error.
+- `api-error:529`: one model call fails as "overloaded". The unit tests use the fake client; real runs use a wrapper around the client.
+- `crash-after-submit:T2`: the process exits hard (`os._exit`) right after the implementer's `submit` is logged. `resume` then finishes the run.
+
+**Rationale:** The owner accepted the recommendation.
+
+**Consequences:** The fault hooks sit next to the code they break and are recorded in the log, as with D-023 and D-025.
+
+**Defense:** "Every failure in the demo is staged, recorded as a fault in the run's own log, and checked against an expected outcome. None of it depends on luck."
+
+## D-031: The per-expert log trail is a view of the event log
+- **Date:** 2026-12-08
+- **Milestone:** M2
+- **Requirements:** A4
+- **Status:** Accepted
+
+**Question:** Where does each expert's log trail live?
+
+**Options considered:**
+- (a) A view built from `events.jsonl`: `show --expert <role>` (pros: one source of truth, and every line is already labelled with its run, task and attempt / cons: can't be followed with `tail -f` while running)
+- (b) A separate log file for each expert, also written as the run happens (pros: easy to `tail -f` / cons: copies data the event log already has, and M6's streaming covers watching runs live)
+
+**Decision:** (a).
+
+**Rationale:** The owner accepted the recommendation.
+
+**Consequences:** No second log to keep in step. Watching a run live waits for M6.
+
+**Defense:** "Each expert's trail is the event log filtered by expert. Every step, error and traceback carries its run, task and attempt, so there's nothing to reconcile."

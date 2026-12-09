@@ -11,7 +11,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from harness.events import AttemptState, EventLog, ModelTurn, NudgeSent, RunState, TaskState, replay
+from harness.events import ApiRetry, AttemptState, EventLog, ModelTurn, NudgeSent, RunState, TaskState, replay
 
 
 def _indent(text: str, prefix: str) -> str:
@@ -35,22 +35,31 @@ def render_attempt(a: AttemptState, max_attempts: int, show_steps: bool) -> list
                 lines.append(f"    [turn {s.turn}] model ({s.stop_reason}, {s.duration_s:.1f}s): {text[:120]}")
             elif isinstance(s, NudgeSent):
                 lines.append(f"    [turn {s.turn}] NUDGE: no tool call, sent back to work")
+            elif isinstance(s, ApiRetry):
+                lines.append(f"    [turn {s.turn}] API RETRY {s.retry} after {s.error[:100]}; waited {s.wait_s:.0f}s")
             else:
                 flag = " ERROR" if s.is_error else ""
                 lines.append(f"    [turn {s.turn}] tool {s.tool}{flag} ({s.duration_s:.2f}s): {s.result[:120]!r}")
+                if s.traceback:
+                    lines.append(_indent(s.traceback.rstrip(), "      ! "))
     else:
         turns = sum(isinstance(s, ModelTurn) for s in a.steps)
         nudges = sum(isinstance(s, NudgeSent) for s in a.steps)
-        tools = Counter(s.tool for s in a.steps if not isinstance(s, ModelTurn | NudgeSent))
+        retries = sum(isinstance(s, ApiRetry) for s in a.steps)
+        tools = Counter(s.tool for s in a.steps if not isinstance(s, ModelTurn | NudgeSent | ApiRetry))
+        errors = sum(1 for s in a.steps if not isinstance(s, ModelTurn | NudgeSent | ApiRetry) and s.is_error)
         used = ", ".join(f"{name}×{n}" for name, n in tools.items()) or "none"
-        nudged = f"; nudges: {nudges}" if nudges else ""
-        lines.append(f"    Steps: {turns} model turn{'' if turns == 1 else 's'}; tools: {used}{nudged}")
+        extra = "".join([f"; tool errors: {errors}" if errors else "", f"; nudges: {nudges}" if nudges else "",
+                         f"; API retries: {retries}" if retries else ""])
+        lines.append(f"    Steps: {turns} model turn{'' if turns == 1 else 's'}; tools: {used}{extra}")
 
     if a.tests:
         covered = sorted({t.criterion for t in a.tests.tests})
         lines.append(f"    Tests written: {len(a.tests.tests)} in {', '.join(a.tests.files)} · covers {', '.join(covered)}")
 
-    if a.error:
+    if a.ended_by == "harness_error":
+        lines.append("    Error: a bug in the harness cut this attempt short (see HARNESS ERROR above)")
+    elif a.error:
         lines.append(f"    Error: {a.error}")
 
     if a.audit:
@@ -86,6 +95,12 @@ def render_run(run: RunState, show_steps: bool = False) -> str:
         f"Limits: {run.max_attempts} attempts/task · {run.max_turns} turns/attempt · {run.timeout_s:.0f}s/attempt",
         f"Faults enabled: {', '.join(run.faults) or 'none'}",
     ]
+    if run.next_action:
+        lines.append(f"NEXT ACTION: {run.next_action}")
+    for e in run.harness_errors:  # D-028
+        where = f" in {e.task_id} attempt {e.attempt}" if e.task_id else ""
+        lines.append(f"HARNESS ERROR{where}:")
+        lines.append(_indent(e.traceback.rstrip(), "  ! "))
     for t in run.tasks.values():
         lines.append("")
         lines.append("─" * 72)

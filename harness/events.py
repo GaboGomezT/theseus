@@ -52,8 +52,18 @@ class RunStarted(EventBase):
 
 class RunEnded(EventBase):
     type: Literal["run_ended"] = "run_ended"
-    status: Literal["completed", "stopped"]
+    status: Literal["completed", "stopped", "interrupted"]  # interrupted: can be resumed (D-028, D-029)
     reason: str
+    next_action: str | None = None  # set when the run ended for a reason only a person can fix (D-028)
+
+
+class HarnessError(EventBase):
+    """A bug in our own code (D-028): logged with its traceback, never charged to the expert."""
+
+    type: Literal["harness_error"] = "harness_error"
+    task_id: str | None = None   # where it happened, when known
+    attempt: int | None = None
+    traceback: str
 
 
 # ---------- Task level ----------
@@ -107,11 +117,12 @@ class AttemptEnded(EventBase):
     type: Literal["attempt_ended"] = "attempt_ended"
     task_id: str
     attempt: int
-    ended_by: Literal["submitted", "turn_limit", "timeout", "error"]  # D-004
+    # D-004, D-028: api_unavailable = retries ran out; api_rejected = the API refused the request
+    ended_by: Literal["submitted", "turn_limit", "timeout", "api_unavailable", "api_rejected"]
     turns_used: int
     elapsed_s: float
     output_ref: str | None = None  # where the produced work is, e.g. "workspace/api.py"
-    error: str | None = None       # set when ended_by == "error"
+    error: str | None = None       # the API error, when ended_by is api_*
 
 
 class TestCase(BaseModel):
@@ -170,6 +181,7 @@ class ToolCall(EventBase):
     result: str                  # truncated if large
     is_error: bool
     duration_s: float
+    traceback: str | None = None  # when the tool raised an exception (D-028)
 
 
 class NudgeSent(EventBase):
@@ -182,6 +194,18 @@ class NudgeSent(EventBase):
     message: str
 
 
+class ApiRetry(EventBase):
+    """A model call failed with a brief API problem, and code will retry it after a wait (D-028)."""
+
+    type: Literal["api_retry"] = "api_retry"
+    task_id: str
+    attempt: int
+    turn: int                    # the turn whose model call failed (retries don't use up turns)
+    retry: int                   # 1-based
+    error: str                   # e.g. "OverloadedError: 529 ..."
+    wait_s: float
+
+
 # ---------- Parsing ----------
 
 # Every event type, told apart by its "type" field. Reading a line from events.jsonl
@@ -189,6 +213,7 @@ class NudgeSent(EventBase):
 Event = Annotated[
     RunStarted
     | RunEnded
+    | HarnessError
     | TaskCreated
     | TaskAccepted
     | TaskStopped
@@ -199,7 +224,8 @@ Event = Annotated[
     | TestsWritten
     | ModelTurn
     | ToolCall
-    | NudgeSent,
+    | NudgeSent
+    | ApiRetry,
     Field(discriminator="type"),
 ]
 
@@ -224,8 +250,7 @@ class EventLog:
         self.run_id = run_id
         self.path = run_dir / "events.jsonl"
         run_dir.mkdir(parents=True, exist_ok=True)
-        # Continue numbering if the file already exists (e.g. reopening a run after a crash).
-        # A half-written last line from a crash is M2's problem; here we just count lines.
+        # Continue numbering if the file already exists (e.g. resuming a run after a crash, D-029).
         self._next_seq = len(self.path.read_text().splitlines()) + 1 if self.path.exists() else 1
 
     def append(self, event: Event) -> Event:
@@ -263,9 +288,9 @@ class AttemptState(BaseModel):
     expert: str
     brief: str
     faults: list[FaultInjected] = []
-    steps: list[ModelTurn | ToolCall | NudgeSent] = []
+    steps: list[ModelTurn | ToolCall | NudgeSent | ApiRetry] = []
     tests: TestsWritten | None = None       # test-writer attempts only
-    ended_by: str | None = None             # None while the attempt is still running
+    ended_by: str | None = None             # None while running; "harness_error" if our code failed (D-028)
     turns_used: int = 0
     elapsed_s: float = 0.0
     output_ref: str | None = None
@@ -292,8 +317,10 @@ class RunState(BaseModel):
     max_turns: int
     timeout_s: float
     faults: list[str]
-    status: Literal["running", "completed", "stopped"] = "running"
+    status: Literal["running", "completed", "stopped", "interrupted"] = "running"
     reason: str | None = None
+    next_action: str | None = None
+    harness_errors: list[HarnessError] = []
     tasks: dict[str, TaskState] = {}        # insertion order = creation order
 
 
@@ -328,7 +355,13 @@ def replay(events: list[Event]) -> RunState:
             case RunStarted():
                 raise ReplayError("run_started appears twice")
             case RunEnded():
-                run.status, run.reason = e.status, e.reason
+                run.status, run.reason, run.next_action = e.status, e.reason, e.next_action
+            case HarnessError():
+                run.harness_errors.append(e)
+                if e.task_id is not None and e.attempt is not None:
+                    a = attempt(e.task_id, e.attempt)
+                    if a.ended_by is None:  # the bug cut the attempt short (D-028: not the expert's fault)
+                        a.ended_by, a.error = "harness_error", e.traceback
             case TaskCreated():
                 if e.task_id in run.tasks:
                     raise ReplayError(f"task {e.task_id!r} created twice")
@@ -342,7 +375,7 @@ def replay(events: list[Event]) -> RunState:
                 t.attempts.append(AttemptState(n=e.attempt, expert=e.expert, brief=e.brief))
             case FaultInjected():
                 attempt(e.task_id, e.attempt).faults.append(e)
-            case ModelTurn() | ToolCall() | NudgeSent():
+            case ModelTurn() | ToolCall() | NudgeSent() | ApiRetry():
                 attempt(e.task_id, e.attempt).steps.append(e)
             case TestsWritten():
                 attempt(e.task_id, e.attempt).tests = e

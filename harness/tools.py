@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 MAX_OUTPUT_CHARS = 10_000  # a noisy result shouldn't flood the conversation
@@ -110,14 +111,18 @@ class Toolbox:
         """The tool definitions to send to the model: only this expert's allowed tools."""
         return [TOOL_DEFINITIONS[name] for name in self.allowed]
 
-    def execute(self, name: str, input: dict) -> tuple[str, bool]:
-        """Run one tool call. Errors come back as results, so the model can see them and recover."""
+    def execute(self, name: str, input: dict) -> tuple[str, bool, str | None]:
+        """Run one tool call: (result, is_error, traceback).
+
+        Errors come back as results, so the model can see them and recover (D-028). The model
+        gets the one-line message; the traceback is for the log only.
+        """
         if name not in self.allowed:
-            return f"tool not available to you: {name}", True
+            return f"tool not available to you: {name}", True, None
         try:
-            return str(getattr(self, name)(input))[:MAX_OUTPUT_CHARS], False
+            return str(getattr(self, name)(input))[:MAX_OUTPUT_CHARS], False, None
         except Exception as e:
-            return f"{type(e).__name__}: {e}", True
+            return f"{type(e).__name__}: {e}", True, traceback.format_exc()
 
 
 TOOL_DEFINITIONS = {

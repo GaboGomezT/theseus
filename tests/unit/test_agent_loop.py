@@ -6,7 +6,7 @@ import pytest
 from harness.agent_loop import AttemptContext, ExpertConfig, Limits, run_attempt
 from harness.events import EventLog
 from harness.tools import Toolbox
-from tests.unit.fakes import FakeClient, reply, text_reply, tool_use
+from tests.unit.fakes import FakeClient, api_error, connection_error, reply, text_reply, tool_use
 
 SUBMIT = {"name": "submit", "description": "hand in", "input_schema": {"type": "object"}}
 
@@ -20,8 +20,10 @@ def attempt(tmp_path):
         client = FakeClient(script)
         log = EventLog(tmp_path / "run", "r1")
         expert = ExpertConfig(system_prompt="sys", submit_definition=SUBMIT)
-        toolbox = Toolbox(tmp_path / "workspace", ["edit_file", "run_python"])
-        result = run_attempt(client, AttemptContext(log, "r1", "T2", 1), expert, toolbox, "the brief", limits)
+        toolbox = Toolbox(tmp_path / "workspace", ["edit_file", "run_python", "read_file"])
+        client.slept = []  # waits between API retries, recorded instead of slept
+        result = run_attempt(client, AttemptContext(log, "r1", "T2", 1), expert, toolbox, "the brief", limits,
+                             sleep=client.slept.append)
         return result, log.read(), client
 
     return go
@@ -68,11 +70,70 @@ def test_api_timeout_counts_as_timeout(attempt):
     assert result.ended_by == "timeout"
 
 
-def test_unexpected_exception_ends_as_error_with_traceback(attempt):
-    result, _, _ = attempt([RuntimeError("API exploded")])
-    assert result.ended_by == "error"
-    assert "Traceback" in result.error
-    assert "RuntimeError: API exploded" in result.error
+# ---------- Failure policy (D-028) ----------
+
+
+def test_a_bug_is_raised_to_the_orchestrator_not_blamed_on_the_expert(attempt):
+    with pytest.raises(RuntimeError, match="harness bug"):
+        attempt([RuntimeError("harness bug")])
+
+
+def test_the_sdks_own_retries_are_off(attempt):
+    _, _, client = attempt([reply(tool_use("submit", {}))])
+    assert client.options[0]["max_retries"] == 0
+
+
+def test_an_overloaded_api_is_retried_by_our_code_and_each_retry_is_logged(attempt):
+    result, events, client = attempt([api_error(529), api_error(529), reply(tool_use("submit", {}))])
+    assert result.ended_by == "submitted"
+    assert result.turns_used == 1  # retries don't use up turns
+    assert [e.type for e in events] == ["api_retry", "api_retry", "model_turn", "tool_call"]
+    first, second = events[:2]
+    assert (first.turn, first.retry, first.wait_s) == (1, 1, 2)
+    assert (second.retry, second.wait_s) == (2, 4)
+    assert first.error.startswith("OverloadedError")
+    assert client.slept == [2, 4]
+
+
+@pytest.mark.parametrize("error", [api_error(429), api_error(500), connection_error()],
+                         ids=["rate-limited", "server-error", "network"])
+def test_other_brief_problems_are_retried_too(attempt, error):
+    result, events, _ = attempt([error, reply(tool_use("submit", {}))])
+    assert result.ended_by == "submitted"
+    assert events[0].type == "api_retry"
+
+
+def test_when_retries_run_out_the_attempt_ends_as_api_unavailable(attempt):
+    result, events, client = attempt([api_error(529)] * 5)
+    assert result.ended_by == "api_unavailable"
+    assert result.error.startswith("OverloadedError")
+    assert client.slept == [2, 4, 8, 16]
+    assert [e.type for e in events] == ["api_retry"] * 4
+
+
+@pytest.mark.parametrize("status", [401, 400])
+def test_a_refused_request_ends_the_attempt_at_once(attempt, status):
+    result, events, client = attempt([api_error(status)])
+    assert result.ended_by == "api_rejected"
+    assert f"HTTP {status}" in result.error
+    assert events == [] and client.slept == []
+
+
+def test_a_retry_wait_that_would_outlast_the_budget_ends_as_timeout(attempt):
+    result, events, client = attempt([api_error(529)], Limits(timeout_s=1))
+    assert result.ended_by == "timeout"
+    assert events == [] and client.slept == []
+
+
+def test_a_tool_exception_is_logged_with_its_traceback(attempt):
+    _, events, client = attempt([
+        reply(tool_use("read_file", {"path": "missing.py"})),
+        reply(tool_use("submit", {})),
+    ])
+    call = next(e for e in events if e.type == "tool_call")
+    assert call.is_error and call.traceback.startswith("Traceback")
+    sent_back = client.requests[1]["messages"][-1]["content"][0]["content"]
+    assert sent_back.startswith("FileNotFoundError") and "Traceback" not in sent_back
 
 
 def test_tool_errors_go_back_to_the_model_and_are_logged(attempt):
