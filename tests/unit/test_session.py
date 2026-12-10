@@ -144,3 +144,20 @@ def test_progress_lines_name_the_task_and_what_happened():
         == "T2 accepted (accepted on attempt 2/3)"
     assert progress_line(ev.ModelTurn(run_id="r", task_id="T2", attempt=1, turn=1, text="", stop_reason=None,
                                       input_tokens=1, output_tokens=1, duration_s=0.1)) is None
+
+
+def test_reopening_a_run_that_waits_for_a_review_tells_the_agent_and_takes_the_answer(tmp_path):
+    first, _ = session(tmp_path, [call("start_run", task=""), text_reply("Started.")], FULL)
+    first.respond("Build it", from_user=True)
+    until(lambda: first.orch.state().awaiting_review is not None)  # then this session goes away
+
+    chat = [call("review", decision="approved", corrections=""), text_reply("Sent.")]
+    s, _ = session(tmp_path, chat, FULL[4:])  # the rest of the run, after the PRD
+    assert s.attach(first.orch.run_dir).endswith("running")
+    kind, notice = s.inbox.get(timeout=5)
+    assert kind == "notice" and "waiting for the user's review of the PRD (T1 attempt 1)" in notice
+    s.respond("Confirmed.", from_user=True)
+    s.thread.join(timeout=10)
+    state = s.orch.state()
+    assert state.status == "completed", state.reason
+    assert len([e for e in s.orch.log.read() if isinstance(e, ev.ReviewRequested)]) == 1

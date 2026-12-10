@@ -133,9 +133,7 @@ class Session:
         if line:
             self.progress.put(line)
         if isinstance(e, ev.ReviewRequested):
-            items = "\n".join(f"- {q}" for q in e.to_confirm) or "- (no open questions)"
-            self.inbox.put(("notice", f"The run is waiting for the user's review of the PRD ({e.task_id} attempt "
-                                      f"{e.attempt}). Resolved questions to confirm or correct:\n{items}"))
+            self.inbox.put(("notice", review_notice(e)))
         elif isinstance(e, ev.RunEnded):
             self.inbox.put(("notice", f"The run ended {e.status}: {e.reason}"
                                       + (f". Next action: {e.next_action}" if e.next_action else "")))
@@ -155,6 +153,8 @@ class Session:
         variant = before.scenario.split(":", 1)[1]
         self.orch = self.orchestrator(Scenario.load(self.module, variant), run_id=run_dir.name, root=run_dir.parent)
         if before.status != "completed":
+            if before.awaiting_review:  # logged before this session: no new event will say so
+                self.inbox.put(("notice", review_notice(before.awaiting_review)))
             self.background(self.orch.resume)
         return f"Opened {run_dir.name}: {before.status}"
 
@@ -371,6 +371,12 @@ class Session:
             self.say(prompt if not ended else "")
         self.progress.put(None)
         printer.join(timeout=2)
+
+
+def review_notice(e: ev.ReviewRequested) -> str:
+    items = "\n".join(f"- {q}" for q in e.to_confirm) or "- (no open questions)"
+    return (f"The run is waiting for the user's review of the PRD ({e.task_id} attempt {e.attempt}). "
+            f"Resolved questions to confirm or correct:\n{items}")
 
 
 def progress_line(e: ev.Event) -> str | None:
