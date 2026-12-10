@@ -1305,3 +1305,17 @@ Implementation details presented with the chunk:
 7. **API key:** from `ANTHROPIC_API_KEY` in the environment; the project's `.env` is never read or copied.
 
 **Rationale:** The owner: "I think we should have a clean slate by default… have the results, the final result in that directory, sort of like how Claude Code works."
+
+## D-058: Write the result as soon as the run completes; a richer terminal UI
+- **Date:** 2026-12-10
+- **Milestone:** M6 (extends D-057)
+- **Requirements:** A6
+- **Status:** Accepted (replaces D-057 (4))
+
+**Question:** After a run passed every audit, Theseus still asked twice before writing into the directory. And the CLI was plain text, hard to follow.
+
+**Decisions** (batched; the owner accepted the defaults):
+1. **Write on completion:** when a project run completes, its accepted files are written at once and the agent says what it wrote; logged as `result_written` by "auto". The PRD review stays the human checkpoint. The one exception is a conflict, a file the user changed since the run read it: everything else is written, and the agent asks about those files only. A change request re-runs and writes the same way.
+2. **The UI uses `rich`** (a terminal UI library, not orchestration: A7 is unaffected): a phase bar (`PRD ▸ Review ▸ Spec ▸ Build 1/2 ▸ Done`), a spinner on whatever runs now, one colored line per outcome (✓ accepted, ✗ rejected, ↻ retry or reopen) with research and sweeps indented under their task, a summary line when a phase finishes, a spinner while the agent thinks, its replies formatted from Markdown, and plain lines when the output isn't a terminal.
+
+**Rationale:** The owner: "if everything is working, it should just probably write directly into the directory without asking", and "the UI in the CLI is very basic… add some loaders… a bit of color, not too much… a little bit of better formatting to better follow the flow."
