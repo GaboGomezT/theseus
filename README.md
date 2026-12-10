@@ -151,21 +151,7 @@ The unit tests (`tests/unit/`) use a scripted fake model. They make no API calls
 
 Scenarios run the whole team against the real model, so they cost API calls. Each one has a fixed task, input files and an expected outcome, and some stage a failure on purpose. All of them use the same task: implement `filter_orders(status)` over a small `orders.json`, where some old orders use the legacy status code `"P"` instead of `"paid"`.
 
-Run all of them, or one:
-
-```bash
-uv run --env-file .env pytest tests/scenarios -v
-uv run --env-file .env pytest tests/scenarios -v -k crash
-```
-
-Or run one variant from the development CLI, and read its record:
-
-```bash
-uv run --env-file .env main.py run filter_orders end-to-end
-uv run main.py show runs/<run_id>                      # the readable record
-uv run main.py show runs/<run_id> --expert implementer # one expert's log trail
-uv run main.py show runs/<run_id> --trace F2           # a finding's path into the code
-```
+Each variant is described in the tables below, then how to run them.
 
 The full flow (PRD, review, spec, units):
 
@@ -185,7 +171,29 @@ Implementation only (a test writer, then an implementer, with fixed criteria):
 | `api-error` | The first model call fails with an overloaded error (529). | The harness retries the call itself, without using up an attempt. The retry is logged and the run completes. |
 | `crash` | The process dies right after the implementation is handed in, before it's audited. | Resuming continues from the record. The hand-in is audited once, nothing is redone, and the run completes. From the CLI, finish it with `uv run --env-file .env main.py resume runs/<run_id>`. |
 
-To run a session on a scenario's inputs instead of the current directory:
+### Running the variants
+
+From the root of a clone, after `uv sync`, with your key in `.env` (`ANTHROPIC_API_KEY=sk-ant-...`).
+
+**As tests.** Each variant runs once, and its record is checked against the outcome it should have; a test fails if the run ends any other way:
+
+```bash
+uv run --env-file .env pytest tests/scenarios -v                        # every variant (about 8 runs)
+uv run --env-file .env pytest tests/scenarios -v -k end-to-end          # one variant, by its name
+uv run --env-file .env pytest tests/scenarios -v -k "retry or crash"    # a few
+```
+
+**To watch one.** The development CLI runs a variant with its progress on screen, and leaves its record in `runs/<run_id>/`:
+
+```bash
+uv run --env-file .env main.py run filter_orders <variant>    # e.g. dropped-requirement
+uv run main.py show runs/<run_id>                             # the readable record
+uv run main.py show runs/<run_id> --steps                     # every attempt, audit and retry
+uv run main.py show runs/<run_id> --expert implementer        # one expert's log trail
+uv run main.py show runs/<run_id> --trace F2                  # a finding's path into the code
+```
+
+**In a session.** The same chat `theseus` gives you, on the scenario's inputs instead of the current directory:
 
 ```bash
 uv run --env-file .env main.py chat --scenario filter_orders
