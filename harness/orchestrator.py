@@ -100,7 +100,7 @@ class Scenario:
         v = module.VARIANTS[variant]
         return cls(
             name=module.NAME, variant=variant, goal=module.GOAL, module=module.MODULE,
-            function=module.FUNCTION, input_files=module.INPUT_FILES,
+            function=module.FUNCTION, input_files=v.get("input_files", module.INPUT_FILES),
             criteria=v.get("criteria", []), faults=v["faults"], flow=v.get("flow", "m1"),
             repo=getattr(module, "REPO", None),
         )

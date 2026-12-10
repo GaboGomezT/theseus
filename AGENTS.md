@@ -110,6 +110,7 @@ uv run --env-file .env main.py run filter_orders crash        # process dies aft
 uv run --env-file .env main.py resume runs/<run_id>           # continue a run that died or was halted, from its log
 uv run main.py show runs/<run_id> [--steps]                # readable record of a run
 uv run main.py show runs/<run_id> --expert implementer     # one expert's log trail
+uv run main.py show runs/<run_id> --trace F2               # a finding's path: quote → requirement → criterion → test
 uv run --env-file .env pytest tests/scenarios -v           # scenario (behaviour) tests: real model, costs API calls
 ```
 
@@ -127,6 +128,6 @@ The decisions behind each part are in `DECISIONS.md` (IDs in brackets).
 - `harness/auditor.py`: deterministic audits in fresh copies with pytest: test suites (TS1–TS4, raising stub) and implementations (IM1–IM3, hidden tests, criteria-only feedback) [D-011, D-022].
 - `harness/orchestrator.py`: two plans. M1 (fault variants): T1 tests → T2 implementation. M3 (`full`): T1 analyst → PRD review gate (auto-approved and logged until M6) → T2 architect, then a test-writer + implementer pair per spec unit, created from the accepted spec as logged tasks. Any M3 expert's `research` call runs a researcher sub-task (`T1.R1`, …) synchronously under the same accept / retry / stop rules; its accepted findings join the ledger and are the tool result. A research call cut short by the API or a crash ends its caller's attempt uncharged. Planning is delegation, shown as the task board `tasks.md`. Briefs and audits are chosen per expert; retries of artifact experts get the feedback plus their rejected hand-in [D-012, D-023, D-027, D-037, D-043, D-051, D-052]. Each step of a task is chosen from the task's state as replayed from the log, so a fresh run and `resume` share one path [D-029]. API outages, refused requests and harness bugs end the run with a next action and aren't charged to the expert [D-028, D-033, D-034].
 - `harness/faults.py`: staged M2 failures (`tool-exception:<tool>`, `api-error:<status>`), each fired once per run and logged as `fault_injected`; the `crash-after-submit:<task>` and M1 faults live in the orchestrator [D-002, D-025, D-030].
-- `harness/report.py`: the readable record of a run, and one expert's log trail (`show --expert`) [D-031].
-- `main.py`: the CLI (`run`, `resume`, `show`). `tests/scenarios/`: scenarios with expected outcomes, plus the checker [D-018].
+- `harness/report.py`: the readable record of a run, one expert's log trail (`show --expert`) [D-031], the task board (`tasks.md`) [D-052], and a finding's trace into the product (`show --trace`) [D-053].
+- `main.py`: the CLI (`run`, `resume`, `show`). `tests/scenarios/`: scenarios with expected outcomes, plus the checker [D-018]. The `full` variant also gets `orders_schema.md`, which says the legacy code `P` means `paid`, and its check calls the generated `filter_orders('paid')` and requires orders 4 and 9 [D-053].
 - The model is `claude-sonnet-5-5`, which the owner chose on purpose; keep it. It doesn't support forced tool use [D-021].

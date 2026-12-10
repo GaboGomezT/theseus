@@ -5,12 +5,45 @@ first rejection named, which staged failures fired and how they were logged), ne
 model's wording.
 """
 
+import json
+import subprocess
+import sys
+from pathlib import Path
+
 from harness.events import ApiRetry, ModelTurn, RunState, ToolCall
+from harness.tools import minimal_env
 
 
-def check(state: RunState, expected: dict) -> list[str]:
+def query_problems(state: RunState, run_dir: Path, query: dict) -> list[str]:
+    """D-053: call the generated function and check the result, e.g. "paid" must include orders 4 and 9.
+
+    Runs in the implementer's own folder, in a separate process without secrets, as the audits do.
+    """
+    impl = next((t for t in reversed(state.tasks.values()) if t.expert == "implementer" and t.status == "accepted"),
+                None)
+    if impl is None:
+        return ["query: no accepted implementer to query"]
+    folder = run_dir / (f"{impl.unit}/workspace" if impl.unit else "workspace")
+    module = Path(impl.module or "").stem
+    code = (f"import json; from {module} import {impl.function} as f; "
+            f"print(json.dumps([o['id'] for o in f({query['arg']!r})]))")
+    done = subprocess.run([sys.executable, "-c", code], cwd=folder, capture_output=True, text=True, timeout=30,
+                          env=minimal_env())
+    if done.returncode != 0:
+        return [f"query: {impl.function}({query['arg']!r}) failed: {done.stderr.strip().splitlines()[-1:]}"]
+    ids = json.loads(done.stdout)
+    missing = [i for i in query["includes_ids"] if i not in ids]
+    if missing:
+        return [f"query: {impl.function}({query['arg']!r}) returned ids {ids}, missing {missing}"]
+    return []
+
+
+def check(state: RunState, expected: dict, run_dir: Path | None = None) -> list[str]:
     """Return what doesn't match; an empty list means the run behaved as expected."""
     problems = []
+    if "query" in expected:
+        problems += (query_problems(state, run_dir, expected["query"]) if run_dir
+                     else ["query: the check needs the run's folder"])
     if state.status != expected["run_status"]:
         problems.append(f"run status is {state.status!r}, expected {expected['run_status']!r}")
 

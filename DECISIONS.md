@@ -1209,3 +1209,20 @@ Implementation details presented with the chunk:
 **Consequences:** The M3 flow becomes T1 analyst → PRD gate → T2 architect → a test-writer + implementer pair per unit, with research sub-tasks under any of them. The M1 fault variants keep their fixed plan without research.
 
 **Defense:** "Planning is delegation: the orchestrator decides which tasks exist and who does them, and every delegation, research included, is a logged task with its own audit."
+
+## D-053: M4's hidden detail is a data dictionary, checked by running the generated code
+- **Date:** 2026-12-10
+- **Milestone:** M4
+- **Requirements:** A1
+- **Status:** Accepted
+
+**Question:** How does research visibly shape the product? (Batched; the owner confirmed all defaults.)
+
+**Decisions:**
+1. **The evidence:** a data dictionary, `orders_schema.md`, next to `orders.json`, saying `P` is the legacy code for `paid`. A researcher has to read and quote it, so the PRD resolves "does `P` mean paid?" from a finding instead of an assumption (the two real runs before it assumed the opposite).
+2. **Which variants get it:** only `full`; each variant can list its own input files, and the M1 variants are unchanged.
+3. **Proof of the trace:** the `full` variant's expected outcome runs the generated `filter_orders('paid')` and requires orders 4 and 9 in the result. `show --trace F<n>` prints a finding's path: its quote → the requirements citing it → the criteria citing those → the accepted tests for those criteria.
+
+**Rationale:** The owner: "Yes, build M4."
+
+**Defense:** "A finding travels by ID: quote → requirement → criterion → test → code. If it got lost, V6/V5 name the broken link when coverage drops, the trace shows where the chain stops, and the scenario check fails because the query returns the wrong orders."

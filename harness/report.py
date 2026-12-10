@@ -12,6 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 from harness import events as ev
+from harness.artifacts import Prd, Spec, ledger
 from harness.events import (ApiRetry, AttemptState, EventLog, ModelTurn, NudgeSent, RunState, TaskState, ToolRolledBack,
                             ToolRemoved, ToolStarted, WebFetched, replay)
 
@@ -163,6 +164,66 @@ def render_board(run: RunState) -> str:
         lines.append(row(t))
         lines += [row(sub, "↳ ") for sub in run.tasks.values() if sub.parent == t.task_id]
     return "\n".join(lines) + "\n"
+
+
+# ---------- A finding's path into the product (D-053) ----------
+
+
+def _accepted(run: RunState, expert: str) -> tuple[TaskState, AttemptState] | None:
+    for t in run.tasks.values():
+        if t.expert == expert and t.status == "accepted":
+            return t, next(a for a in t.attempts if a.audit and a.audit.verdict == "accept")
+    return None
+
+
+def render_trace(run: RunState, finding_id: str) -> str:
+    """Where a finding went: its quote → the requirements citing it (directly or through a scope item)
+    → the criteria citing those → the accepted tests for those criteria. A ✗ marks where the chain stops."""
+    entry = next((e for e in ledger(run) if e.finding.id == finding_id), None)
+    if entry is None:
+        raise ValueError(f"no finding {finding_id} in this run's ledger")
+    f, asked_by = entry.finding, run.tasks[entry.task_id].parent
+    lines = [f"{f.id}: {f.text}", f"  quote: {f.source.excerpt!r}", f"  from: {f.source.location}",
+             f"  found by {entry.task_id}, asked by {asked_by}: {entry.question}"]
+
+    analyst = _accepted(run, "product_analyst")
+    if analyst is None:
+        return "\n".join(lines + ["✗ no accepted PRD"])
+    prd = Prd.model_validate(analyst[1].submission)
+    scope = {i.id for i in prd.in_scope if f.id in i.cites}
+    reqs = [r for r in prd.requirements if f.id in r.cites or scope & set(r.cites)]
+    lines.append(f"→ PRD ({analyst[0].task_id})" + (f", via scope {', '.join(sorted(scope))}" if scope else ""))
+    if not reqs:
+        return "\n".join(lines + ["  ✗ no requirement cites it"])
+    lines += [f"  {r.id}: {r.text}" for r in reqs]
+    for q in prd.open_questions:
+        if {r.id for r in reqs} & set(q.requirements):
+            lines.append(f"  resolves {q.id}: {q.text} → {q.resolution}")
+
+    architect = _accepted(run, "architect")
+    if architect is None:
+        return "\n".join(lines + ["✗ no accepted spec"])
+    spec = Spec.model_validate(architect[1].submission)
+    req_ids = {r.id for r in reqs}
+    crits = [(u, c) for u in spec.units for c in u.criteria if req_ids & set(c.cites)]
+    lines.append(f"→ spec ({architect[0].task_id})")
+    if not crits:
+        return "\n".join(lines + ["  ✗ no criterion cites those requirements"])
+    lines += [f"  {u.id} {c.id}: {c.text}" for u, c in crits]
+
+    crit_ids = {c.id for _, c in crits}
+    lines.append("→ tests")
+    found = False
+    for t in run.tasks.values():
+        a = next((a for a in t.attempts if a.audit and a.audit.verdict == "accept"), None)
+        if t.expert == "test_writer" and a and a.tests:
+            for case in a.tests.tests:
+                if case.criterion in crit_ids:
+                    lines.append(f"  {t.task_id} {case.name}")
+                    found = True
+    if not found:
+        lines.append("  ✗ no accepted test covers those criteria")
+    return "\n".join(lines)
 
 
 # ---------- One expert's log trail (D-031) ----------

@@ -49,6 +49,10 @@ GOAL = (
 # Copied into each expert's own folder when its task starts (D-016).
 INPUT_FILES = [HERE / "orders.json"]
 
+# M4 (D-053): the data dictionary that says what the legacy code "P" means. Only the "full" variant
+# gets it: a researcher has to find and quote it for the product to get "paid" right.
+SCHEMA = HERE / "orders_schema.md"
+
 CRITERIA = [
     Criterion(id="C1", text="Returns the orders whose status equals the given status."),
     Criterion(id="C2", text='Status "paid" also matches orders with the legacy status code "P".'),
@@ -61,8 +65,14 @@ CONTRADICTION = Criterion(id="C5", text="An unknown status (one no order has) ra
 VARIANTS = {
     "full": {
         "flow": "m3",
+        "input_files": INPUT_FILES + [SCHEMA],
         "faults": [],
-        "expected": {"run_status": "completed", "implementer": {"status": "accepted"}},
+        "expected": {
+            "run_status": "completed",
+            "implementer": {"status": "accepted"},
+            # D-053: the finding about "P" reached the code: a "paid" query includes the legacy orders
+            "query": {"arg": "paid", "includes_ids": [4, 9]},
+        },
     },
     "retry": {
         "criteria": CRITERIA,

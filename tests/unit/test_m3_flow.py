@@ -216,3 +216,48 @@ def test_the_record_shows_who_asked_for_research_and_the_gate(tmp_path):
     assert "T1.R1 · researcher · asked by T1 (attempt 1)" in text
     assert "REVIEW GATE (prd): APPROVED by auto." in text
     assert "Unit U1: filter_orders in filter_orders.py" in text
+
+
+# ---------- M4: the finding reaches the code (D-053) ----------
+
+
+def test_the_full_variants_query_passes_when_paid_includes_the_legacy_orders(tmp_path):
+    from tests.scenarios.expectations import check
+    _, state, _ = run(tmp_path, FULL)
+    assert check(state, filter_orders.VARIANTS["full"]["expected"], tmp_path / "r1") == []
+
+
+def test_the_query_names_the_missing_orders_when_the_finding_got_lost(tmp_path):
+    from tests.scenarios.expectations import check
+    from tests.unit.test_orchestrator import MISSES_C2
+    no_c2 = SUITE.split("def test_C2")[0] + "def test_C2" + SUITE.split("def test_C2")[1].replace(
+        "[1, 2, 4, 9, 10]", "[1, 2, 10]")
+    script = ANALYST_WITH_RESEARCH + submit(spec()) + write_and_submit("test_orders.py", no_c2) \
+        + write_and_submit("filter_orders.py", MISSES_C2, summary="done")
+    _, state, _ = run(tmp_path, script)
+    assert check(state, filter_orders.VARIANTS["full"]["expected"], tmp_path / "r1") == [
+        "query: filter_orders('paid') returned ids [1, 2, 10], missing [4, 9]"]
+
+
+def test_trace_follows_a_finding_to_the_tests(tmp_path):
+    from harness.report import render_trace
+    _, state, _ = run(tmp_path, FULL)
+    text = render_trace(state, "F1")
+    assert text.startswith("F1: Some orders use the legacy status code P")
+    assert "found by T1.R1, asked by T1: What statuses exist?" in text
+    assert "→ PRD (T1), via scope S1" in text and "  R1: 'paid' also matches 'P'" in text
+    assert "  resolves Q1: Does P mean paid? → Yes" in text
+    assert "  U1 C2: criterion 2" in text
+    assert "  T3 test_C2_paid_includes_legacy_P" in text
+    assert "✗" not in text
+
+
+def test_trace_marks_where_the_chain_stops(tmp_path):
+    from harness.report import render_trace
+    unused = {**PRD, "in_scope": [{"id": "S1", "text": "Filter", "cites": []}],
+              "requirements": [{"id": "R1", "text": "x", "cites": ["S1"], "rationale": "r"}]}
+    _, state, _ = run(tmp_path, [ask("What statuses exist?")] + submit(ANSWER) + submit(unused) + submit(spec())
+                      + UNITS)
+    assert render_trace(state, "F1").endswith("  ✗ no requirement cites it")
+    with pytest.raises(ValueError, match="no finding F9"):
+        render_trace(state, "F9")

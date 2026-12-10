@@ -20,14 +20,14 @@ import anthropic
 from harness.agent_loop import Limits
 from harness.events import EventLog, ReplayError, replay
 from harness.orchestrator import NotResumable, Orchestrator, Scenario
-from harness.report import render_run, render_trail
+from harness.report import render_run, render_trace, render_trail
 from tests.scenarios.expectations import check
 
 
 def report(state, module, variant: str, orchestrator: Orchestrator, show_steps: bool) -> int:
     """Print the run's record, then whether it matched the variant's expected outcome (D-018)."""
     print(render_run(state, show_steps=show_steps))
-    problems = check(state, module.VARIANTS[variant]["expected"])
+    problems = check(state, module.VARIANTS[variant]["expected"], orchestrator.run_dir)
     print("\n" + "─" * 72)
     if problems:
         print("Expected outcome: NOT MET")
@@ -83,6 +83,13 @@ def cmd_show(args) -> int:
             print(e, file=sys.stderr)
             return 2
         return 0
+    if args.trace:  # D-053: a finding's path into the product
+        try:
+            print(render_trace(replay(events), args.trace))
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
+        return 0
     print(render_run(replay(events), show_steps=args.steps))
     return 0
 
@@ -107,6 +114,7 @@ def main() -> int:
     show.add_argument("run_dir", help="e.g. runs/run-20261208-153000-filter_orders-retry")
     show.add_argument("--steps", action="store_true", help="list every model turn and tool call")
     show.add_argument("--expert", metavar="ROLE", help="one expert's log trail, e.g. implementer or test_writer")
+    show.add_argument("--trace", metavar="FINDING", help="a finding's path into the product, e.g. F2")
     show.set_defaults(func=cmd_show)
 
     args = parser.parse_args()

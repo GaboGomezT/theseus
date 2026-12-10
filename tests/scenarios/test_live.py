@@ -28,4 +28,4 @@ def test_filter_orders(variant, tmp_path):
         state = orch.run()
     except SimulatedCrash:
         state = Orchestrator(client, scenario, runs_root=tmp_path, run_id=orch.run_id).resume()
-    assert check(state, filter_orders.VARIANTS[variant]["expected"]) == []
+    assert check(state, filter_orders.VARIANTS[variant]["expected"], tmp_path / state.run_id) == []
