@@ -1,0 +1,7 @@
+[
+  {"item_code": "SKU-1001", "description": "Steel bolt M6", "units_total": 50, "units_reserved": 10},
+  {"item_code": "SKU-1002", "description": "Steel nut M6", "units_total": 0, "units_reserved": 0},
+  {"item_code": "SKU-1004", "description": "Hex key set", "units_total": 12, "units_reserved": 2},
+  {"item_code": "SKU-1005", "description": "Wood screw 4x40", "units_total": 20, "units_reserved": 20},
+  {"item_code": "SKU-1006", "description": "Drywall anchor", "units_total": 64, "units_reserved": 4}
+]

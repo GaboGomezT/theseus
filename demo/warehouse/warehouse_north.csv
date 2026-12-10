@@ -1,0 +1,9 @@
+sku,product_name,qty,lot_status
+SKU-1001,Steel bolt M6,120,AVL
+SKU-1001,Steel bolt M6,30,RSV
+SKU-1002,Steel nut M6,200,AVL
+SKU-1003,Washer 6mm,0,AVL
+SKU-1004,Hex key set,15,AVL
+SKU-1004,Hex key set,25,RSV
+SKU-1005,Wood screw 4x40,80,AVL
+SKU-1007,Cable tie 200mm,40,RSV
