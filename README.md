@@ -20,16 +20,24 @@ Claude Shannon built a mechanical mouse named Theseus that learned its way throu
 You need Python 3.14, [uv](https://docs.astral.sh/uv/) and an Anthropic API key.
 
 ```bash
-uv tool install /path/to/theseus
+uv tool install git+https://github.com/GaboGomezT/theseus
 export ANTHROPIC_API_KEY=sk-ant-...
 ```
 
 Theseus reads the key from `ANTHROPIC_API_KEY`. It never reads your project's `.env`.
 
-To update an installed copy after pulling changes, reinstall it:
+To update to the latest version:
 
 ```bash
-uv tool install --reinstall /path/to/theseus
+uv tool upgrade theseus
+```
+
+To work on Theseus itself, clone it and install your checkout instead:
+
+```bash
+git clone https://github.com/GaboGomezT/theseus
+cd theseus && uv sync
+uv tool install --editable .
 ```
 
 ## Use
