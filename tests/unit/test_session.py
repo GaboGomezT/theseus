@@ -39,6 +39,8 @@ def test_a_run_from_the_chat_waits_for_the_users_review_then_completes_and_is_ac
     until(lambda: s.orch.state().awaiting_review is not None)
     kind, notice = s.inbox.get(timeout=5)
     assert kind == "notice" and "Q1: Does P mean paid? → resolved: Yes" in notice
+    prd = s.orch.run_dir / "prd.md"
+    assert f"The full PRD, at {prd.resolve()}:" in notice and prd.read_text()[:200] in notice
 
     s.respond(notice, from_user=False)  # the agent can't approve on its own
     refused = s.messages[-2]["content"][0]

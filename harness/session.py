@@ -57,8 +57,10 @@ What you do:
 - Show what was built (show) and answer questions from the run's record, citing task and attempt
   IDs (e.g. "T2 attempt 2"). For general questions about the problem or the code, call research;
   cite its findings by research ID (e.g. "Q.R1 F2").
-- The PRD review: when the harness says the run is waiting, walk the user through each resolved
-  question, one short line each, and ask them to confirm or correct. Call review only after the
+- The PRD review: when the harness says the run is waiting, give the path to the full PRD, then
+  summarize it: the goal in a sentence, what is in and out of scope, and each requirement in one
+  short line. Then walk the user through each resolved question, one short line each, and ask them
+  to confirm or correct anything, the requirements included. Call review only after the
   user has answered: approved if they confirm everything, changes_requested with their
   corrections otherwise. Never answer for them.
 - Change requests after a run: decide the phase. A change in behaviour or scope goes to the prd;
@@ -150,7 +152,7 @@ class Session:
         """Called by the run's thread for every event (D-056). Progress for the user; notices for the agent."""
         self.progress.put(e)
         if isinstance(e, ev.ReviewRequested):
-            self.inbox.put(("notice", review_notice(e)))
+            self.inbox.put(("notice", review_notice(e, self.orch.run_dir if self.orch else None)))
         elif isinstance(e, ev.RunEnded) and not (self.project and e.status == "completed"):
             self.inbox.put(("notice", f"The run ended {e.status}: {e.reason}"
                                       + (f". Next action: {e.next_action}" if e.next_action else "")))
@@ -173,7 +175,7 @@ class Session:
         self.orch = self.orchestrator(scenario, run_id=run_dir.name, root=run_dir.parent)
         if before.status != "completed":
             if before.awaiting_review:  # logged before this session: no new event will say so
-                self.inbox.put(("notice", review_notice(before.awaiting_review)))
+                self.inbox.put(("notice", review_notice(before.awaiting_review, run_dir)))
             self.background(self.orch.resume)
         return f"Opened {run_dir.name}: {before.status}"
 
@@ -437,8 +439,12 @@ class Session:
         printer.join(timeout=2)
 
 
-def review_notice(e: ev.ReviewRequested) -> str:
+def review_notice(e: ev.ReviewRequested, run_dir: Path | None = None) -> str:
     items = "\n".join(f"- {q}" for q in e.to_confirm) or "- (no open questions)"
-    return (f"The run is waiting for the user's review of the PRD ({e.task_id} attempt {e.attempt}). "
+    text = (f"The run is waiting for the user's review of the PRD ({e.task_id} attempt {e.attempt}). "
             f"Resolved questions to confirm or correct:\n{items}")
+    prd = run_dir / "prd.md" if run_dir else None
+    if prd and prd.exists():  # the whole PRD, so the user reviews what will be built, not only the questions
+        text += f"\n\nThe full PRD, at {prd.resolve()}:\n{prd.read_text()[:MAX_RESULT_CHARS]}"
+    return text
 
