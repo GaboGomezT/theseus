@@ -445,6 +445,7 @@ def review_notice(e: ev.ReviewRequested, run_dir: Path | None = None) -> str:
             f"Resolved questions to confirm or correct:\n{items}")
     prd = run_dir / "prd.md" if run_dir else None
     if prd and prd.exists():  # the whole PRD, so the user reviews what will be built, not only the questions
-        text += f"\n\nThe full PRD, at {prd.resolve()}:\n{prd.read_text()[:MAX_RESULT_CHARS]}"
+        shown = prd.resolve().relative_to(Path.cwd()) if prd.resolve().is_relative_to(Path.cwd()) else prd.resolve()
+        text += f"\n\nThe full PRD, at {shown}:\n{prd.read_text()[:MAX_RESULT_CHARS]}"
     return text
 
