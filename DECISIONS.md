@@ -1321,3 +1321,15 @@ Implementation details presented with the chunk:
 **Implementation note:** `rich` alone can't keep a live status area animating while the user types (it redraws over the input line), so the input line and the status bar under it use `prompt_toolkit`, and `rich` renders the printed lines and Markdown. Both are UI libraries.
 
 **Rationale:** The owner: "if everything is working, it should just probably write directly into the directory without asking", and "the UI in the CLI is very basic… add some loaders… a bit of color, not too much… a little bit of better formatting to better follow the flow."
+
+## D-059: Theseus builds Python only
+- **Date:** 2026-12-10
+- **Milestone:** M6 (extends D-057)
+- **Requirements:** A6
+- **Status:** Accepted
+
+**Question:** With no language named, the analyst raised the language as an open question and suggested Python. What should Theseus do about languages?
+
+**Decision:** Python only, stated in the prompts. The orchestrator agent assumes Python when no language is named. It refuses a request for another language or a non-Python stack, offers the Python version, and starts no run until the user agrees. The analyst doesn't treat the language as an open question.
+
+**Rationale:** The owner: "Whatever someone asks for, it should immediately default to Python and reject trying to do something else that isn't Python, because that's its limitations and it won't be able to." The experts write Python modules and the audits run pytest, so any other language couldn't pass an audit. "I don't want to get too much into it": a prompt rule, not a code check.

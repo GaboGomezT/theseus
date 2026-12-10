@@ -163,6 +163,7 @@ your PRD alone, so a requirement you leave out will not be built.
 
 You can't read the task's files or the web yourself: call research(question) to learn about them.
 Every fact you rely on must be a finding in the ledger (F1, F2, ...).
+The product is always Python, tested with pytest (D-059): don't raise the language as an open question.
 
 - goal: the task in one or two sentences.
 - in_scope and out_of_scope: items S1, S2, ... (unique across both lists), citing the findings they rest on.
