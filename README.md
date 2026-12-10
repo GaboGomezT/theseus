@@ -65,8 +65,6 @@ A typical session:
 4. **Get the result.** When the run completes, the new and changed files are written into your directory, and the agent tells you which ones. If you edited one of those files while the run was working, that file is held back until you say whether to overwrite it.
 5. **Ask for changes.** Describe what to change. Only the affected phase and the work built on it run again, and the new result is written the same way.
 
-Theseus builds **Python only**. If you don't name a language, it uses Python. If you ask for another language, it offers to build the same thing in Python instead.
-
 ### Commands
 
 | Command | What it does |
@@ -137,6 +135,11 @@ If the auditor finds a problem in the phase it reviewed, that phase is retried w
 - A crash leaves the record intact, and `--run` resumes from the last step the record shows as finished.
 
 Every design choice is logged with its reasoning in [DECISIONS.md](DECISIONS.md).
+
+## Limitations
+
+- **Python only.** Theseus writes Python and tests it with pytest. If you don't name a language, it uses Python. If you ask for another language, it offers to build the same thing in Python instead.
+- **Standard library only.** The code it writes can use Python's standard library, and nothing else: no web frameworks, database drivers or other packages from PyPI. Theseus runs and tests the code in its own environment, where no other packages are installed, so a server is built with `http.server` rather than FastAPI or Flask.
 
 ## Development
 
