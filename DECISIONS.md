@@ -1285,3 +1285,23 @@ Implementation details presented with the chunk:
 **Rationale:** The owner: "yes to all the defaults", plus the research layer for questions.
 
 **Defense:** "An approval request is a logged event; the run's thread waits on it, and the run reads 'awaiting review' in the record until the user answers through the agent. The agent never decides anything the harness decides: it calls tools, and the tools append events."
+
+## D-057: Theseus, an installable CLI that runs in any directory, clean slate by default
+- **Date:** 2026-12-10
+- **Milestone:** M6 (extends the entry point)
+- **Requirements:** A6, A8
+- **Status:** Accepted
+
+**Question:** The chat only ran the `filter_orders` scenario, with its data files and fixed interface. How do we run the system on a real directory, empty or not, and get the result there, the way Claude Code works?
+
+**Decisions** (batched; the owner accepted every default):
+0. **Name:** the project and its command are **Theseus**. The owner: "Claude Shannon built a mechanical mouse named Theseus that learned its way through a maze. It's one of the earliest learning machines, and the name fits agents finding their way through a task." The repository directory keeps its name.
+1. **Install:** an installable package with a `theseus` command (`uv tool install <path or git URL>`). Scenarios and `main.py run` stay in the repo for development and tests.
+2. **The project is the directory you run it in**, started fresh (no scenario). Researchers read it; in an empty directory they only have the web.
+3. **Work happens in copies:** each run's record is `.theseus/runs/<run_id>/` inside the project; experts work there, so a rejected attempt never touches the user's files.
+4. **The result lands on acceptance:** the agent lists the files it will write (new or changed); on the user's yes, the accepted code and tests are written. A file edited since the run read it is a conflict the user must confirm before it's overwritten.
+5. **The test writer and implementer get a copy of the project** (without `.git`, `.theseus`, `.venv`, `.env` and similar), so the code can use existing modules and data.
+6. **The interface:** the architect chooses each unit's module and function; V8 applies only to scenario runs.
+7. **API key:** from `ANTHROPIC_API_KEY` in the environment; the project's `.env` is never read or copied.
+
+**Rationale:** The owner: "I think we should have a clean slate by default… have the results, the final result in that directory, sort of like how Claude Code works."
