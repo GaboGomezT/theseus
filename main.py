@@ -97,8 +97,11 @@ def cmd_show(args) -> int:
 def cmd_chat(args) -> int:
     """D-056: the single streaming entry point, an orchestrator agent you chat with."""
     from harness.session import Session
-    module = importlib.import_module(f"tests.scenarios.{args.scenario}.scenario")
-    session = Session(anthropic.Anthropic(), module, runs_root=Path(args.runs))
+    if args.scenario:  # development: a scenario's inputs and checks
+        module = importlib.import_module(f"tests.scenarios.{args.scenario}.scenario")
+        session = Session(anthropic.Anthropic(), module, runs_root=Path(args.runs))
+    else:  # D-057: a clean slate on the current directory, as the theseus command does
+        session = Session(anthropic.Anthropic(), project=Path.cwd())
     print("Orchestrator agent. Describe a task, ask a question, or type exit.")
     if args.run:
         print(session.attach(Path(args.run)))
@@ -124,9 +127,9 @@ def main() -> int:
     resume.set_defaults(func=cmd_resume)
 
     chat = sub.add_parser("chat", help="talk to the orchestrator agent: run, follow, ask, review, change (M6)")
-    chat.add_argument("--scenario", default="filter_orders", help="the scenario whose inputs runs use")
+    chat.add_argument("--scenario", help="run a scenario instead of the current directory, e.g. filter_orders")
     chat.add_argument("--run", help="open an existing run, e.g. one waiting for a review")
-    chat.add_argument("--runs", default="runs", help="where run folders are created (default: runs)")
+    chat.add_argument("--runs", default="runs", help="with --scenario: where run folders are created")
     chat.set_defaults(func=cmd_chat)
 
     show = sub.add_parser("show", help="print the readable record of a finished run")

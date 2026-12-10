@@ -34,7 +34,8 @@ from harness.agent_loop import AttemptContext, Limits, run_attempt
 from harness.artifacts import (PHASES, Prd, ResearchAnswer, Spec, SweepVerdict, audit_prd, audit_research, audit_spec,
                                audit_sweep, findings_of, ledger, render_prd, render_research, render_spec,
                                web_snapshots)
-from harness.auditor import AuditResult, audit_implementation, audit_test_suite
+from harness.auditor import AuditResult, audit_implementation, audit_test_suite, copy_inputs, input_name
+from harness.project import hashes, project_files
 from harness.report import render_board
 from harness.experts import (ANALYST, ARCHITECT, AUDITOR, EXPERTS, IMPLEMENTER, RESEARCH_CALLS_PER_ATTEMPT,
                              RESEARCH_TOOL, RESEARCHER, TEST_WRITER, Expert)
@@ -95,13 +96,23 @@ class Scenario:
     name: str
     variant: str
     goal: str
-    module: str
-    function: str
+    module: str | None        # the public module and function the task names; None in a project run (D-057)
+    function: str | None
     input_files: list[Path]
     criteria: list[ev.Criterion]
     faults: list[str]
     flow: str = "m1"          # "m1": fixed criteria, T1 tests → T2 code; "m3": research → PRD → spec → units
     repo: Path | None = None  # the project's existing code, read-only for the architect (D-050)
+    input_root: Path | None = None  # D-057: a project directory; input files keep their paths under it
+
+    @classmethod
+    def for_project(cls, project: Path, goal: str) -> "Scenario":
+        """D-057: a clean-slate run on the user's directory: their task, their files, no fixed interface."""
+        return cls(name="project", variant=project.name or "project", goal=goal, module=None, function=None,
+                   input_files=project_files(project), criteria=[], faults=[], flow="m3", input_root=project)
+
+    def input_name(self, f: Path) -> str:
+        return input_name(f, self.input_root)
 
     @classmethod
     def load(cls, module: ModuleType, variant: str) -> "Scenario":
@@ -229,6 +240,8 @@ class Orchestrator:
         s = self.scenario
         self.emit(ev.RunStarted, scenario=f"{s.name}:{s.variant}", max_attempts=self.max_attempts,
                   max_turns=self.limits.max_turns, timeout_s=self.limits.timeout_s, faults=s.faults)
+        if s.input_root:  # D-057: what the run reads, and how it looked, so writing the result can spot edits
+            self.emit(ev.ProjectRead, root=str(s.input_root), files=hashes(s.input_root, s.input_files))
         for t in self.tasks:
             self.create(t)
         return self.drive()
@@ -451,7 +464,7 @@ class Orchestrator:
 
     def research_sources(self) -> dict[str, Path]:
         """What a researcher can read, by the name it sees, mapped to the originals (for V3)."""
-        sources = {f.name: f for f in self.scenario.input_files}
+        sources = {self.scenario.input_name(f): f for f in self.scenario.input_files}
         repo = self.scenario.repo
         if repo:
             sources |= {str(p.relative_to(repo)): p for p in repo.rglob("*") if p.is_file()}
@@ -494,7 +507,7 @@ class Orchestrator:
             return RESEARCHER.build_brief(t.goal, asked_by, s.goal, sorted(self.research_sources()),
                                           self.ledger_for_brief(), feedback=feedback, previous=previous)
         if t.expert is ANALYST:
-            return ANALYST.build_brief(s.goal, [f.name for f in s.input_files], self.ledger_for_brief(),
+            return ANALYST.build_brief(s.goal, [s.input_name(f) for f in s.input_files], self.ledger_for_brief(),
                                        feedback, previous)
         if t.expert is ARCHITECT:
             return ARCHITECT.build_brief(s.goal, self.hand_in(ANALYST, Prd), self.ledger_for_brief(), feedback, previous)
@@ -506,10 +519,8 @@ class Orchestrator:
         s = self.scenario
         if t.expert is RESEARCHER and s.repo:  # D-052 (6): only researchers read the existing code
             shutil.copytree(s.repo, folder, dirs_exist_ok=True)
-        if "read_file" in t.expert.tools:
-            for f in s.input_files:
-                if not (folder / f.name).exists():
-                    shutil.copy(f, folder / f.name)
+        if "read_file" in t.expert.tools:  # D-057: in a project run, the project's files, with their paths
+            copy_inputs([f for f in s.input_files if not (folder / s.input_name(f)).exists()], s.input_root, folder)
 
     # ---------- One task: attempts until accept or the limit (D-023) ----------
 
@@ -697,9 +708,10 @@ class Orchestrator:
             audit = audit_prd(Prd.model_validate(submission), [e.finding for e in ledger(self.state())])
         elif t.expert is ARCHITECT:
             audit = audit_spec(Spec.model_validate(submission), self.hand_in(ANALYST, Prd),
-                               interface=(Path(s.module).stem, s.function))
+                               interface=(Path(s.module).stem, s.function) if s.module else None)  # D-057
         elif t.expert is TEST_WRITER:
-            audit = audit_test_suite(source, files, audit_dir, s.input_files, t.module, t.function, t.criteria)
+            audit = audit_test_suite(source, files, audit_dir, s.input_files, t.module, t.function, t.criteria,
+                                     input_root=s.input_root)
             if audit.tests:  # D-019: built from what pytest collected, not from the model's claims
                 self.emit(ev.TestsWritten, task_id=t.task_id, attempt=n, files=files, tests=audit.tests)
         else:
@@ -710,7 +722,7 @@ class Orchestrator:
                 self.emit(ev.FaultInjected, task_id=t.task_id, attempt=n, fault="corrupt-output",
                           detail=f"{t.module} replaced in the audit copy by a version that returns []")
             audit = audit_implementation(source, files, suite_dir, suite_files, audit_dir,
-                                         s.input_files, t.module, t.criteria, tamper=tamper)
+                                         s.input_files, t.module, t.criteria, tamper=tamper, input_root=s.input_root)
         if audit.verdict == "accept" and s.flow == "m3" and t.expert.role in SWEPT:
             audit = self.sweep(t, n, audit)  # D-054: one audit_completed per attempt, after the sweep
         self.emit(ev.AuditCompleted, task_id=t.task_id, attempt=n, verdict=audit.verdict,

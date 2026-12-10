@@ -99,8 +99,11 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 ```bash
 uv sync                                                    # install deps (Python >= 3.14)
 uv run pytest                                              # unit tests (tests/unit/, fake model, no API key needed)
-uv run --env-file .env main.py chat                       # M6: the orchestrator agent: run, follow, ask, review, change
-uv run --env-file .env main.py chat --run runs/<run_id>    # reopen a run, e.g. one waiting for a review
+uv tool install .                                          # install the `theseus` command (D-057)
+theseus                                                    # in any directory: a clean-slate session there; results land on accept
+theseus --list / theseus --run <run_id>                    # this directory's runs / reopen one (e.g. waiting for a review)
+uv run --env-file .env main.py chat                       # the same session on the current directory, from the repo
+uv run --env-file .env main.py chat --scenario filter_orders  # M6 on the scenario's inputs instead
 uv run --env-file .env main.py run filter_orders end-to-end # M3: PRD → gate → spec → one pair per unit, research delegated
 uv run --env-file .env main.py run filter_orders dropped-requirement  # M5: weakened spec caught by the auditor's sweep
 uv run --env-file .env main.py run filter_orders retry     # run a scenario variant against the real model
@@ -133,5 +136,6 @@ The decisions behind each part are in `DECISIONS.md` (IDs in brackets).
 - `harness/faults.py`: staged M2 failures (`tool-exception:<tool>`, `api-error:<status>`), each fired once per run and logged as `fault_injected`; the `crash-after-submit:<task>` and M1 faults live in the orchestrator [D-002, D-025, D-030].
 - `harness/report.py`: the readable record of a run, one expert's log trail (`show --expert`) [D-031], the task board (`tasks.md`) [D-052], and a finding's trace into the product (`show --trace`) [D-053].
 - `harness/session.py`: the single streaming entry point (D-056), an orchestrator agent (`claude-sonnet-5-5`, streamed replies) with tools over the harness: `start_run`, `status`, `show`, `research`, `review`, `request_change`, `accept_result`. The run works in a background thread and is the only writer of its log; its events print as progress lines (held while a reply streams). The PRD gate logs `review_requested` and the run's thread waits until the `review` tool answers, which only works in a turn the user started; the user's words are logged. A correction or a change request (`change_requested`, CR1, …) reopens its phase (the M5 reopen), and the user's decisions go into every later brief and sweep. Research from the chat runs researcher sub-tasks (`Q.R1`, …) in the session's own record, reading the inputs plus a snapshot of what the run has built. With no one to ask (`main.py run`), the gate still auto-approves.
-- `main.py`: the CLI (`run`, `resume`, `show`, `chat`). `tests/scenarios/`: scenarios with expected outcomes, plus the checker [D-018]. The `end-to-end` variant also gets `orders_schema.md`, which says the legacy code `P` means `paid`, and its check calls the generated `filter_orders('paid')` and requires orders 4 and 9 [D-053].
+- `harness/project.py` and `harness/cli.py`: Theseus on the user's directory (D-057). `Scenario.for_project` makes a clean-slate run: the user's task, the directory's files (no `.env`, `.git`, `.theseus`, `.venv`, large files) copied with their paths to researchers, test writers and implementers, no fixed interface (V8 off). Runs are recorded in `.theseus/runs/` (git-ignored) with each file's hash (`project_read`); accepting lists the files (new / changed / conflict) and writes them on the user's yes (`result_written`). `theseus` is the installed command (`pyproject.toml`).
+- `main.py`: the development CLI (`run`, `resume`, `show`, `chat`). `tests/scenarios/`: scenarios with expected outcomes, plus the checker [D-018]. The `end-to-end` variant also gets `orders_schema.md`, which says the legacy code `P` means `paid`, and its check calls the generated `filter_orders('paid')` and requires orders 4 and 9 [D-053].
 - The model is `claude-sonnet-5-5`, which the owner chose on purpose; keep it. It doesn't support forced tool use [D-021].

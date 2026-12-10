@@ -104,6 +104,18 @@ def _reject(evidence: list[str], failed_criteria: list[str] | None = None, tests
     )
 
 
+def input_name(f: Path, root: Path | None) -> str:
+    """An input file's name in an expert's folder: flat for a scenario, its path for a project (D-057)."""
+    return str(f.relative_to(root)) if root else f.name
+
+
+def copy_inputs(files: list[Path], root: Path | None, dest: Path) -> None:
+    for f in files:
+        target = dest / input_name(f, root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(f, target)
+
+
 def audit_test_suite(
     source: Path,
     submitted: list[str],
@@ -112,6 +124,7 @@ def audit_test_suite(
     module: str,
     function: str,
     criteria: list[Criterion],
+    input_root: Path | None = None,
 ) -> AuditResult:
     """Apply TS1–TS4 to the test writer's submission (D-022)."""
     ids = [c.id for c in criteria]
@@ -141,8 +154,7 @@ def audit_test_suite(
         target = audit_dir / Path(name).name
         shutil.copy(source / name, target)
         files.append(target.name)
-    for f in input_files:
-        shutil.copy(f, audit_dir / f.name)
+    copy_inputs(input_files, input_root, audit_dir)
     (audit_dir / module).write_text(stub_source(function))
 
     run = run_pytest(audit_dir, files)
@@ -207,6 +219,7 @@ def audit_implementation(
     module: str,
     criteria: list[Criterion],
     tamper: Callable[[Path], None] | None = None,
+    input_root: Path | None = None,
 ) -> AuditResult:
     """Run the accepted, hidden test suite against the implementer's submission (D-011).
 
@@ -247,8 +260,7 @@ def audit_implementation(
     audit_dir.mkdir(parents=True)
     for name in submitted:
         shutil.copy(source / name, audit_dir / Path(name).name)
-    for f in input_files:
-        shutil.copy(f, audit_dir / f.name)
+    copy_inputs(input_files, input_root, audit_dir)
     for name in suite_files:
         shutil.copy(suite_dir / name, audit_dir / name)
 

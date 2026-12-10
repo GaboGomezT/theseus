@@ -59,6 +59,23 @@ class RunEnded(EventBase):
     next_action: str | None = None  # set when the run ended for a reason only a person can fix (D-028)
 
 
+class ProjectRead(EventBase):
+    """D-057: the project directory a run reads, and each file's hash when the run started, so writing
+    the result later can tell which files the user changed meanwhile."""
+
+    type: Literal["project_read"] = "project_read"
+    root: str
+    files: dict[str, str]        # path relative to the project → sha256
+
+
+class ResultWritten(EventBase):
+    """D-057: the accepted result was written into the project, on the user's yes."""
+
+    type: Literal["result_written"] = "result_written"
+    files: list[str]             # relative to the project
+    overwritten_conflicts: list[str] = []
+
+
 class RunResumed(EventBase):
     """`main.py resume` picked the run up again (D-029, D-033)."""
 
@@ -336,6 +353,8 @@ Event = Annotated[
     RunStarted
     | RunEnded
     | RunResumed
+    | ProjectRead
+    | ResultWritten
     | HarnessError
     | TaskCreated
     | ReviewRequested
@@ -509,6 +528,8 @@ class RunState(BaseModel):
     reviews: list[ReviewDecided] = []
     awaiting_review: ReviewRequested | None = None  # D-056: set while the run waits for the user
     changes: list[ChangeRequested] = []
+    project_files: dict[str, str] | None = None     # D-057
+    written: list[ResultWritten] = []
     tasks: dict[str, TaskState] = {}        # insertion order = creation order
 
 
@@ -581,6 +602,10 @@ def replay(events: list[Event]) -> RunState:
                     run.awaiting_review = None
             case ChangeRequested():
                 run.changes.append(e)
+            case ProjectRead():
+                run.project_files = e.files
+            case ResultWritten():
+                run.written.append(e)
             case AttemptStarted():
                 t = task(e.task_id)
                 t.status = "running"

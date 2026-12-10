@@ -27,6 +27,8 @@ from harness import events as ev
 from harness.artifacts import ResearchAnswer, findings_of
 from harness.experts import RESEARCH_CALLS_PER_ATTEMPT, RESEARCHER
 from harness.orchestrator import NotResumable, Orchestrator, RunHalted, Scenario, Task
+from harness.project import render_plan, result_plan, write_result
+from harness.project import runs_root as runs_root_of
 from harness.report import render_board, render_run, render_trail
 
 MODEL = "claude-sonnet-5-5"  # D-021: the owner's choice
@@ -41,8 +43,9 @@ from the input files, the generated code and the web. An auditor sweeps every ph
 decides delegation, retries, audits and re-runs; you don't. You act only through your tools.
 
 What you do:
-- Start a run when the user describes a task (start_run). Its inputs and public interface come
-  from the scenario; the user's text can refine the task.
+- Start a run when the user describes a task (start_run). The team works on the directory the user
+  started you in (or, in development, on a scenario), always on copies: nothing in the user's
+  directory changes until they accept the result.
 - Report progress briefly when asked or when the harness tells you something happened. Progress
   lines are printed to the user directly; don't repeat them all.
 - Show what was built (show) and answer questions from the run's record, citing task and attempt
@@ -55,7 +58,10 @@ What you do:
 - Change requests after a run: decide the phase. A change in behaviour or scope goes to the prd;
   a change only in how the spec states or splits the work goes to the spec. Tell the user which
   phase and why, then call request_change.
-- When the run has completed and the user is satisfied, they can accept the result (accept_result).
+- When the run has completed and the user is satisfied, they can accept the result. First call
+  accept_result with write=false: it lists the files that would be written (new or changed, and any
+  conflict: a file the user changed since the run read it). Show the list, ask for a clear yes, then
+  call it with write=true. Overwrite conflicts only if the user says so for those files.
 
 Keep replies short and plain. Don't invent anything the record doesn't show."""
 
@@ -71,7 +77,7 @@ def _str(description: str) -> dict:
 
 TOOLS = [
     _tool("start_run", "Start a run of the team on the task. Only one run at a time.",
-          {"task": _str("The task as the user gave it; empty for the scenario's own task.")}),
+          {"task": _str("The task as the user gave it (in a scenario, empty means the scenario's own task).")}),
     _tool("status", "The run's status and its task board.", {}),
     _tool("show", "Show part of the run's record.", {
         "what": {"type": "string", "enum": ["prd", "spec", "research", "tasks", "record", "code", "trail"]},
@@ -86,18 +92,25 @@ TOOLS = [
     _tool("request_change", "Send the user's change request to the finished run; it re-enters at the phase.", {
         "phase": {"type": "string", "enum": ["prd", "spec"]},
         "change": _str("The change, in the user's words.")}),
-    _tool("accept_result", "Record that the user accepts the completed run's result.", {}),
+    _tool("accept_result", "The user accepts the completed run's result. write=false lists what would be written "
+                           "into their directory; write=true writes it, only after the user said yes to that list.", {
+        "write": {"type": "boolean"},
+        "overwrite_conflicts": {"type": "boolean", "description": "Only if the user agreed to overwrite them."}}),
 ]
 
 
 class Session:
-    def __init__(self, client: anthropic.Anthropic, scenario_module: ModuleType, runs_root: Path = Path("runs"),
-                 run_client: Callable[[], anthropic.Anthropic] | None = None, out: Callable[[str], None] | None = None,
-                 variant: str = "end-to-end", sleep: Callable[[float], None] | None = None):
+    def __init__(self, client: anthropic.Anthropic, scenario_module: ModuleType | None = None,
+                 runs_root: Path | None = None, run_client: Callable[[], anthropic.Anthropic] | None = None,
+                 out: Callable[[str], None] | None = None, variant: str = "end-to-end",
+                 sleep: Callable[[float], None] | None = None, project: Path | None = None):
+        """Either a project directory (D-057: the user's own, clean slate) or a scenario module (development)."""
+        assert (project is None) != (scenario_module is None), "a session works on a project or a scenario"
         self.client = client
         self.module = scenario_module
+        self.project = project.resolve() if project else None
         self.variant = variant
-        self.runs_root = runs_root
+        self.runs_root = runs_root or (runs_root_of(self.project) if self.project else Path("runs"))
         self.run_client = run_client or (lambda: client)
         self.write = out or (lambda text: print(text, end="", flush=True))
         self.sleep = sleep
@@ -150,8 +163,10 @@ class Session:
     def attach(self, run_dir: Path) -> str:
         """Open an existing run (main.py chat --run); if it was waiting for a review, wait again."""
         before = ev.replay(ev.EventLog(run_dir, run_dir.name).read())
-        variant = before.scenario.split(":", 1)[1]
-        self.orch = self.orchestrator(Scenario.load(self.module, variant), run_id=run_dir.name, root=run_dir.parent)
+        name, variant = before.scenario.split(":", 1)
+        scenario = Scenario.for_project(self.project, before.tasks["T1"].goal) if name == "project" \
+            else Scenario.load(self.module, variant)
+        self.orch = self.orchestrator(scenario, run_id=run_dir.name, root=run_dir.parent)
         if before.status != "completed":
             if before.awaiting_review:  # logged before this session: no new event will say so
                 self.inbox.put(("notice", review_notice(before.awaiting_review)))
@@ -186,9 +201,14 @@ class Session:
     def tool_start_run(self, task: str) -> tuple[str, bool]:
         if self.running():
             return "A run is already working; wait for it to end.", True
-        scenario = Scenario.load(self.module, self.variant)
-        if task.strip():
-            scenario = replace(scenario, goal=f"{scenario.goal}\nThe user's request: {task.strip()}")
+        if self.project:  # D-057: a clean slate on the user's directory
+            if not task.strip():
+                return "Ask the user what to build first.", True
+            scenario = Scenario.for_project(self.project, task.strip())
+        else:
+            scenario = Scenario.load(self.module, self.variant)
+            if task.strip():
+                scenario = replace(scenario, goal=f"{scenario.goal}\nThe user's request: {task.strip()}")
         self.orch = self.orchestrator(scenario)
         self.background(self.orch.run)
         return f"Started {self.orch.run_id} (record: {self.orch.run_dir}).", False
@@ -244,16 +264,27 @@ class Session:
         self.background(lambda: self.orch.change(phase, text))
         return f"Change sent to the {phase}; the run re-enters there.", False
 
-    def tool_accept_result(self) -> tuple[str, bool]:
+    def tool_accept_result(self, write: bool = True, overwrite_conflicts: bool = False) -> tuple[str, bool]:
         if self.orch is None or self.orch.state().status != "completed":
             return "There's no completed run to accept.", True
+        run = self.orch.state()
+        plan = result_plan(run, self.orch.run_dir, self.project) if self.project else []
+        if self.project and not write:
+            return f"Accepting would write into {self.project}:\n{render_plan(plan)}", False
         if not self.turn_from_user:
             return "Only the user can accept the result.", True
-        run = self.orch.state()
+        conflicts = [w.path for w in plan if w.conflict]
+        if conflicts and not overwrite_conflicts:
+            return (f"Not written: {', '.join(conflicts)} changed in the project since the run read it. "
+                    f"Ask the user whether to overwrite."), True
         impl = next(t for t in reversed(run.tasks.values()) if t.expert == "implementer" and t.status == "accepted")
         self.orch.emit(ev.ReviewDecided, task_id=impl.task_id, gate="result", decision="approved", by="user",
                        reason=self.last_user_text)
-        return f"Accepted ({impl.task_id}).", False
+        if not self.project:
+            return f"Accepted ({impl.task_id}).", False
+        written = write_result(plan, self.project)  # D-057: the only place a run writes into the project
+        self.orch.emit(ev.ResultWritten, files=written, overwritten_conflicts=conflicts)
+        return f"Accepted ({impl.task_id}). Wrote {', '.join(written) or 'nothing (no changes)'} into {self.project}.", False
 
     def tool_research(self, question: str) -> tuple[str, bool]:
         """The research layer from the chat (D-056 (5)): a researcher sub-task in the session's own record,
@@ -281,7 +312,9 @@ class Session:
     def question_log(self) -> Orchestrator:
         """The session's record of research questions: its own log, so it never writes into the run's."""
         if self.questions is None:
-            scenario = self.orch.scenario if self.orch else Scenario.load(self.module, self.variant)
+            scenario = self.orch.scenario if self.orch else (
+                Scenario.for_project(self.project, "Questions asked in the chat") if self.project
+                else Scenario.load(self.module, self.variant))
             kwargs = {"sleep": self.sleep} if self.sleep else {}
             self.questions = Orchestrator(self.client, replace(scenario, variant="questions"), runs_root=self.runs_root,
                                           run_id=f"session-{datetime.now(UTC):%Y%m%d-%H%M%S}", **kwargs)

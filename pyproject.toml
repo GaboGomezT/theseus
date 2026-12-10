@@ -1,12 +1,24 @@
 [project]
-name = "challenge-arkham"
+name = "theseus"
 version = "0.1.0"
+description = "A team of agents that builds what you describe, in the directory you run it in."
+readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "anthropic>=2.17.0",
     "pydantic>=2.14.4",
     "pytest>=9.2.0",
 ]
+
+[project.scripts]
+theseus = "harness.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["harness"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]  # scenario tests call the real model; they run on purpose, not by default

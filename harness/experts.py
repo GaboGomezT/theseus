@@ -235,7 +235,8 @@ yourself: call research(question) for anything else, such as the existing code o
 Units:
 - Number them U1, U2, ... Each has a module name (a valid Python name, no .py, unique per unit),
   a function name, and a full signature with types.
-- The task names a public module and function: one unit must implement exactly that.
+- If the task names a public module and function, one unit must implement exactly that.
+  Otherwise choose clear names that fit the project's existing code.
 - Keep units self-contained: a unit's module must not import another unit's module. A small task
   is usually one unit.
 
