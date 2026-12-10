@@ -99,7 +99,8 @@ class Board:
                     self.phase[PHASE_OF[e.expert]] = "active"
             case ev.AuditCompleted() if e.verdict == "reject":
                 t = self.tasks.get(e.task_id)
-                why = (e.feedback or "; ".join(e.evidence)).strip().splitlines()
+                why = [l.strip(" -•*") for l in (e.feedback or "\n".join(e.evidence)).splitlines()
+                       if l.strip() and not l.rstrip().endswith(":")]  # the first problem, not a heading
                 return [Line("retry", f"{self.label(e.task_id)} attempt {e.attempt} rejected"
                                       + (f": {_short(why[0])}" if why else ""), indent=1 if t and t.parent else 0)]
             case ev.TaskAccepted():

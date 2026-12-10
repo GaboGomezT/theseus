@@ -78,3 +78,10 @@ def test_the_plain_view_prints_what_it_always_did():
     v.event(ev.TaskAccepted(run_id="r", task_id="T1", attempt=1, reason="accepted on attempt 1/3"))
     v.event(ev.ResultWritten(run_id="r", files=["a.py"], by="auto"))
     assert "".join(out) == "  · T1 accepted (accepted on attempt 1/3)\n  · wrote a.py\n"
+
+
+def test_a_rejection_shows_its_first_problem_not_the_feedback_heading():
+    b = Board()
+    [line] = b.apply(ev.AuditCompleted(run_id="r", task_id="T1", attempt=1, verdict="reject", evidence=[],
+                                       feedback="The auditor (T1.A1) found problems in your prd:\n- R2 cites F1, which says nothing about digits"))
+    assert line.text == "T1 attempt 1 rejected: R2 cites F1, which says nothing about digits"

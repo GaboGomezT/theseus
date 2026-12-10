@@ -12,6 +12,7 @@ runs now) while replies and progress print above it. Piped or captured, it falls
 """
 
 import argparse
+import logging
 import queue
 import sys
 import threading
@@ -31,6 +32,7 @@ def main() -> int:
     parser.add_argument("--run", metavar="ID", help="reopen a run of this directory (its ID or folder)")
     parser.add_argument("--list", action="store_true", help="list this directory's runs")
     args = parser.parse_args()
+    logging.getLogger("anthropic").setLevel(logging.ERROR)  # the SDK's notes on credentials aren't for the user
     project = Path.cwd()
 
     if args.list:
