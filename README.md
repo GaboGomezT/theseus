@@ -2,7 +2,7 @@
 
 # Theseus
 
-Theseus is a team of AI agents that builds what you describe, in the directory you run it in.
+Theseus is a hand-built multi-agent harness that takes a task from plan to PRD, spec and tested Python code, auditing every step and retrying what fails.
 
 You talk to one agent in your terminal. Behind it:
 - a product analyst writes a PRD and you review it;
