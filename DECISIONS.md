@@ -1120,3 +1120,24 @@ Implementation details presented with the chunk:
 - **V7:** every research Q appears in the PRD; an assumption is encoded by at least one requirement that exists; a question left open lists no requirements. V1 checks the PRD's Q IDs.
 
 **Defense:** "A question is tracked by ID like everything else. If the analyst drops one, the audit names it; if it assumes an answer, the audit makes sure a requirement carries that assumption, so the reviewer can confirm or overturn it."
+
+## D-049: The analyst's brief carries the accepted research as JSON; a retry gets feedback plus its rejected PRD
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A1, A7
+- **Status:** Accepted
+
+**Question:** How is the research shown in the product analyst's brief? (A retry was proposed under every option to work as D-045: the audit's feedback plus the rejected PRD.)
+
+**Options considered:**
+- (a) The accepted `Research` hand-in as JSON, exactly as audited (pros: every F, S and Q ID and excerpt, nothing lost; "what did the analyst see?" has an exact answer / cons: less readable than prose)
+- (b) The rendered Markdown view, `plan.md` (pros: readable, the same text the human reviewer sees / cons: the renderer joins the trace; a view that drops a field means the analyst works from less than the audit checked; must be built first)
+- (c) Both (pros: covers both readers / cons: twice the tokens; if they differ, which is right?)
+
+**Decision:** (a).
+
+**Rationale:** The owner chose (a), "JSON".
+
+**Consequences:** The analyst's brief is the accepted research as JSON; on a retry, the audit's feedback and the rejected PRD are added (as D-045 does for the researcher). Markdown views are for humans only.
+
+**Defense:** "The analyst reads the very artifact the audit accepted, so there's no rendering step where a fact could fall out between research and PRD."

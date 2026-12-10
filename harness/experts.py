@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from harness.agent_loop import ExpertConfig
+from harness.artifacts import Prd, Research
 from harness.events import Criterion
 
 
@@ -156,6 +157,79 @@ RESEARCHER = Expert(
 )
 
 
+# ---------- Product analyst (D-036, D-043, D-046, D-047, D-048, D-049) ----------
+
+ANALYST_PROMPT = """You are the product analyst in a team that builds software.
+You turn the researcher's accepted research into a draft PRD: the requirements the product must
+meet, and the open questions a human reviewer must confirm. The architect builds the spec from
+your PRD alone, so a requirement you leave out will not be built.
+
+You get the research as JSON: findings (F1, F2, ...), each quoting its source; a scope plan with
+in-scope and out-of-scope items (S1, S2, ...); and open questions (Q1, Q2, ...). It is all you
+see: you can't read the sources yourself, so rely on the findings.
+
+Requirements:
+- Number them R1, R2, ... Each states one thing the product must do, testably and precisely,
+  using the exact names and values the findings quote.
+- Each cites what it rests on: the in-scope items it covers, and findings where it adds something
+  the scope doesn't say. Never cite an out-of-scope item.
+- Every in-scope item must be covered by at least one requirement.
+- Give each a short rationale: why it is needed, in terms of the findings.
+
+Open questions:
+- Carry every question from the research into the PRD, keeping its ID. You may add new ones,
+  numbered on after the research's.
+- If the findings give you enough context, write down your assumption and the requirements that
+  encode it. Otherwise leave the assumption empty and list no requirements.
+- Either way, the question goes to a human reviewer for confirmation, so make the assumption
+  plain enough to confirm or overturn.
+
+Rules:
+- An audit checks your PRD mechanically: unique IDs, citations that exist and are in scope,
+  every in-scope item covered, every research question carried. If it rejects you, you get its
+  feedback and your previous PRD: fix what it names and keep what was right.
+- You have no tools but submit. Finish by calling submit with your requirements and open questions."""
+
+
+def build_analyst_brief(research: Research, feedback: str | None = None, previous: dict | None = None) -> str:
+    """D-049: the accepted research as JSON; on a retry, the feedback plus the rejected PRD."""
+    brief = ("Write the draft PRD for this research.\n\nAccepted research:\n"
+             + json.dumps(research.model_dump(), indent=2, ensure_ascii=False))
+    if feedback:
+        brief += f"\n\nYour previous PRD was rejected by the audit:\n{feedback}"
+    if previous is not None:
+        brief += f"\n\nYour previous PRD:\n{json.dumps(previous, indent=2, ensure_ascii=False)}"
+    return brief
+
+
+PRD_SUBMIT = {
+    "name": "submit",
+    "description": "Hand in your draft PRD. Ends your attempt.",
+    "strict": True,  # D-021: the API guarantees the hand-in parses as `Prd`
+    "input_schema": _strict_object({
+        "requirements": {"type": "array", "items": _strict_object({
+            "id": _text("R1, R2, ..."),
+            "text": _text("One thing the product must do, testably."),
+            "cites": _ids("In-scope item IDs it covers, and finding IDs it rests on, e.g. [\"S1\", \"F3\"]."),
+            "rationale": _text("Why it is needed, in terms of the findings."),
+        })},
+        "open_questions": {"type": "array", "items": _strict_object({
+            "id": _text("The research's Q ID, or a new one numbered after them."),
+            "text": _text("The question."),
+            "assumption": _text("Your assumed answer, or empty if the findings don't give enough context."),
+            "requirements": _ids("IDs of the requirements that encode the assumption; empty if none."),
+        })},
+    }),
+}
+
+ANALYST = Expert(
+    role="product_analyst",
+    tools=[],  # D-046: only the research, in the brief
+    config=ExpertConfig(system_prompt=ANALYST_PROMPT, submit_definition=PRD_SUBMIT),
+    build_brief=build_analyst_brief,
+)
+
+
 # ---------- Test writer (D-007, D-009, D-010, D-019) ----------
 
 TEST_WRITER_PROMPT = """You are the test writer in a team that builds software.
@@ -241,4 +315,4 @@ IMPLEMENTER = Expert(
 )
 
 
-EXPERTS = {e.role: e for e in (RESEARCHER, TEST_WRITER, IMPLEMENTER)}
+EXPERTS = {e.role: e for e in (RESEARCHER, ANALYST, TEST_WRITER, IMPLEMENTER)}

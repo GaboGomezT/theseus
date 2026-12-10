@@ -1,13 +1,13 @@
-"""Expert definitions (D-007, D-014, D-017, D-019, D-021, D-045)."""
+"""Expert definitions (D-007, D-014, D-017, D-019, D-021, D-045, D-046, D-049)."""
 
 import json
 
 import pytest
 from pydantic import BaseModel
 
-from harness.artifacts import Research
+from harness.artifacts import Prd, Research
 from harness.events import Criterion
-from harness.experts import EXPERTS, IMPLEMENTER, RESEARCHER, TEST_WRITER
+from harness.experts import ANALYST, EXPERTS, IMPLEMENTER, RESEARCHER, TEST_WRITER
 from harness.tools import TOOL_DEFINITIONS
 
 CRITERIA = [Criterion(id="C1", text="matches status"), Criterion(id="C2", text='"paid" matches "P"')]
@@ -135,7 +135,7 @@ def test_researcher_reads_and_fetches_but_cannot_write_or_run_code():
 
 def test_only_the_researcher_can_search_the_web():  # D-044
     assert RESEARCHER.config.web_search_cap == 5
-    assert all(e.config.web_search_cap == 0 for e in BUILDERS)
+    assert all(e.config.web_search_cap == 0 for e in EXPERTS.values() if e is not RESEARCHER)
 
 
 def test_researcher_brief_names_the_input_files_and_the_search_budget():
@@ -152,3 +152,34 @@ def test_researcher_retry_gets_the_feedback_and_its_rejected_hand_in():  # D-045
     assert "- V3: F1's excerpt does not appear" in retry
     previous = retry.split("Your previous hand-in:\n", 1)[1]
     assert json.loads(previous) == HAND_IN
+
+
+# ---------- Product analyst (D-046, D-047, D-049) ----------
+
+PRD_HAND_IN = {
+    "requirements": [{"id": "R1", "text": "'paid' also matches legacy 'P'", "cites": ["S1", "F1"], "rationale": "F1"}],
+    "open_questions": [{"id": "Q1", "text": "Does P mean paid?", "assumption": "Yes", "requirements": ["R1"]}],
+}
+
+
+def test_analyst_submit_matches_the_prd_artifact():
+    _same_shape(ANALYST.config.submit_definition["input_schema"], Prd)
+    assert Prd.model_validate(PRD_HAND_IN).open_questions[0].requirements == ["R1"]
+
+
+def test_analyst_has_no_tools_but_submit():  # D-046
+    assert ANALYST.tools == []
+
+
+def test_analyst_brief_is_the_accepted_research_as_json():  # D-049
+    research = Research.model_validate(HAND_IN)
+    brief = ANALYST.build_brief(research)
+    assert json.loads(brief.split("Accepted research:\n", 1)[1]) == HAND_IN
+    assert "rejected" not in brief
+
+
+def test_analyst_retry_gets_the_feedback_and_its_rejected_prd():
+    retry = ANALYST.build_brief(Research.model_validate(HAND_IN), feedback="- V7: Q2 is not in the PRD's open questions",
+                                previous=PRD_HAND_IN)
+    assert "- V7: Q2 is not in the PRD's open questions" in retry
+    assert json.loads(retry.split("Your previous PRD:\n", 1)[1]) == PRD_HAND_IN
