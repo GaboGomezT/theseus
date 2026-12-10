@@ -1404,3 +1404,25 @@ The architect's prompt also now matches D-060: a later unit may import an earlie
 2. A sweep may send the same earlier phase back at most 3 times (`REOPENS_PER_PHASE`), counted since the last change request. The next one stops the run with the reason ("the auditor and the architect keep disagreeing") and a next action, instead of looping.
 
 **Rationale:** The owner approved both. The first removes this cause; the second bounds any other disagreement between the auditor and a phase, so a run always ends.
+
+## D-064: Document the current security mechanisms; the OS-level sandbox is future work
+- **Date:** 2026-12-11
+- **Milestone:** M7
+- **Requirements:** A10
+- **Status:** Accepted
+
+**Question:** M7 asked for the implementer's code to run in an isolated workspace, and for an attempt to read secrets to be blocked and logged. A full sandbox was estimated at about 24 hours (Seatbelt around `run_python`, `run_pytest` and the delivery check, failing closed, with a secret-probe demo). What do we claim now?
+
+**Options considered:** (a) build the Seatbelt sandbox now; (b) document what exists, word the M7 items to match it exactly, and leave the sandbox as named future work (the owner's choice).
+
+**Decision:** (b). Two reworded items are ticked:
+1. Each expert works in its own folder: file tools are confined to it in code (realpath checks, D-014, D-016), and checks run in fresh copies, never in the user's directory.
+2. Secrets are kept from the experts: `.env` is never copied (D-057) or readable through tools, `ANTHROPIC_API_KEY` is stripped from executed code (`minimal_env`), and refused tool reads are logged.
+
+The OS-level sandbox stays unticked, as future work. The README's Security section lists the mechanisms and states the gap plainly.
+
+**The gap:** code the experts write and run (`Toolbox.run_python`; `run_pytest` in both audits and in `check_delivered`) runs with the user's permissions. It could open a file by its full path, for example the project's `.env` from inside `.theseus/runs/…`, and it can use the network.
+
+**Future work:** a per-run Seatbelt profile (`sandbox-exec`) around those three calls: deny by default; read the Python runtime, Theseus's site-packages and the one working folder; write only that folder; network only to loopback (generated tests start servers on localhost). Fail closed if the sandbox is unavailable. A spike on this Mac showed a denied read of a fake secret (EPERM), blocked external network, and pytest importing under the profile. Docker is the cross-platform alternative.
+
+**Rationale:** The owner: the sandbox "just seems like a lot of work, and I think we can document maybe the current security mechanisms and check that off". The items are worded so nothing is overclaimed.

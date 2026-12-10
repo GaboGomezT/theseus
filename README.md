@@ -162,10 +162,30 @@ The harness passes callbacks into a run, and they fire while the agents are work
 | `on_event` | After a run event is saved | Queues the event, so the session can show progress. |
 | `reviewer` | When the PRD reaches human review | Waits for the user to approve it or request changes. |
 
+## Security
+
+The experts can only reach what Theseus gives them. These rules are enforced in code, not in the prompts, and each one has unit tests:
+
+| Mechanism | What it does |
+|---|---|
+| Confined file tools | Every path an expert sends to `read_file`, `edit_file` or `list_files` is resolved (`..`, symlinks) and refused if it's outside the expert's own folder. |
+| `.env` refused | `.env` and `.env.*` can't be read through a tool, even inside the folder, and don't appear in listings. |
+| `.env` never copied | When Theseus copies your project for the experts, it leaves out `.env`, `.git`, `.venv` and large files. |
+| API key stripped | Code the experts write runs with only `PATH` in its environment, so `ANTHROPIC_API_KEY` isn't there. |
+| Hidden tests | The implementer can't read the tests its code is judged by. |
+| No shell | Only the implementer can run code, and only its own `.py` files. The test writer can't run anything. |
+| Separate copies | Every check runs in a fresh copy, never in your directory. Results are written to your directory only at the end, and a file you edited during the run is held back until you say so. |
+| Time limits | 60 seconds per script, a limit per test run, and 5 minutes per attempt. |
+
+A refused tool call goes back to the expert as "access denied", and is recorded in the run's log.
+
+**What isn't covered yet:** the code an expert writes and runs (the implementer's scripts, and the test suites run in audits) runs as you, with your permissions. The file tools can't reach a secret, but that code could open a file by its full path, such as `~/.ssh/...` or your project's `.env`, and it can use the network. The fix is an OS-level sandbox around the three places generated code runs, on macOS with the built-in Seatbelt (`sandbox-exec`). It would allow reads of the Python runtime and the one working folder, writes only to that folder, and network only to localhost. See D-064 in [DECISIONS.md](DECISIONS.md).
+
 ## Limitations
 
 - **Python only.** Theseus writes Python and tests it with pytest. If you don't name a language, it uses Python. If you ask for another language, it offers to build the same thing in Python instead.
 - **Standard library only.** The code it writes can use Python's standard library, and nothing else: no web frameworks, database drivers or other packages from PyPI. Theseus runs and tests the code in its own environment, where no other packages are installed, so a server is built with `http.server` rather than FastAPI or Flask.
+- **No OS-level sandbox yet.** Code the experts write runs with your permissions; see [Security](#security).
 
 ## Development
 

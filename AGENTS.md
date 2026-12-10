@@ -82,8 +82,9 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 - Defend: "Where does an approval request go, and what state is the run in while it waits?"
 
 ### M7 Safety / bonus (optional) · A10
-- [ ] The implementer's code runs in an isolated workspace
-- [ ] An attempt to read secrets is blocked and logged
+- [x] Each expert works in its own folder: file tools are confined to it in code, and checks run in fresh copies, never in the user's directory (D-014, D-016, D-064)
+- [x] Secrets are kept from the experts: `.env` is never copied or readable through tools, the API key is stripped from executed code, and refused reads are logged (D-014, D-057, D-064)
+- [ ] OS-level sandbox for code the experts run (macOS Seatbelt): future work (D-064)
 - [x] Agent hooks run during execution for edit journaling, web-source tracking, session progress, and human PRD review.
 - [x] Memory: accepted research findings go into a run-wide ledger with IDs, are put in every later expert's brief automatically, and are rebuilt from the record when the run is reopened.
 - [x] Low-level harness: a custom agent loop on the plain Anthropic SDK (D-001). Theseus dispatches every tool call, ends each attempt, and applies its own audit, retry and recovery rules.
