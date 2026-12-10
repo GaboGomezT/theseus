@@ -85,6 +85,8 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 - [ ] The implementer's code runs in an isolated workspace
 - [ ] An attempt to read secrets is blocked and logged
 - [x] Agent hooks run during execution for edit journaling, web-source tracking, session progress, and human PRD review.
+- [x] Memory: accepted research findings go into a run-wide ledger with IDs, are put in every later expert's brief automatically, and are rebuilt from the record when the run is reopened.
+- [x] Low-level harness: a custom agent loop on the plain Anthropic SDK (D-001). Theseus dispatches every tool call, ends each attempt, and applies its own audit, retry and recovery rules.
 - Defend: "What is your threat model for code the implementer writes and runs?"
 
 ### M8 Presentation · A9 · [E]
