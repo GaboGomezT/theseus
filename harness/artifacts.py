@@ -1,4 +1,4 @@
-"""The M3 artifacts and the rules that accept them (D-036, D-038, D-039, D-042, D-043).
+"""The M3 artifacts and the rules that accept them (D-036, D-038, D-039, D-042, D-043, D-047, D-048).
 
 Each upstream expert hands in a structured artifact through a strict `submit` (D-038):
 the researcher's findings and scope plan, the product analyst's requirements, the architect's
@@ -7,12 +7,13 @@ cites in-scope items (or, if the analyst added it, findings), a criterion cites 
 The hand-in is the source of truth; Markdown is a view of it.
 
 Acceptance is deterministic (D-039, D-043):
-- V1 IDs are unique and carry the right prefix (F, S, R, U, C)
+- V1 IDs are unique and carry the right prefix (F, S, Q, R, U, C)
 - V2 every citation names an ID that exists upstream (a requirement may not cite out-of-scope items)
 - V3 a finding's excerpt appears word for word in the file, or the snapshot of the page, it cites
 - V4 units have valid, unique module and function names, and at least one criterion each
 - V5 every requirement is cited by at least one criterion
 - V6 every in-scope item is cited by at least one requirement
+- V7 every open question of the research reaches the PRD; an assumed answer is encoded by a requirement
 Whether a citation is *faithful* is a judgment, left to the LLM auditor in M5.
 """
 
@@ -48,13 +49,18 @@ class ScopeItem(BaseModel):
     cites: list[str]  # finding IDs, where they apply (may be empty)
 
 
+class Question(BaseModel):
+    id: str        # Q1, Q2, ... (D-048)
+    text: str
+
+
 class Plan(BaseModel):
     """The scope plan the analyst builds the PRD on (D-042)."""
 
     goal: str                     # the task, restated
     in_scope: list[ScopeItem]     # each must be covered by a requirement (V6)
     out_of_scope: list[ScopeItem]
-    open_questions: list[str]     # what the inputs don't settle; a hook for M6
+    open_questions: list[Question]  # what the inputs don't settle; each must reach the PRD (V7)
 
 
 class Research(BaseModel):
@@ -71,8 +77,19 @@ class Requirement(BaseModel):
     rationale: str
 
 
+class PrdQuestion(BaseModel):
+    """An open question in the PRD: the analyst's assumption, if it had the context for one, goes to
+    the human reviewer for confirmation at the review gate (D-047)."""
+
+    id: str                 # the research's Q ID, or a new one the analyst raised
+    text: str
+    assumption: str         # empty when the question is left open
+    requirements: list[str]  # R IDs that encode the assumption; empty when left open
+
+
 class Prd(BaseModel):
     requirements: list[Requirement]
+    open_questions: list[PrdQuestion]
 
 
 class SpecCriterion(BaseModel):
@@ -155,7 +172,8 @@ def audit_research(research: Research, input_files: list[Path], snapshots: dict[
     """
     plan = research.plan
     scope = plan.in_scope + plan.out_of_scope
-    problems = _check_ids([f.id for f in research.findings], "F") + _check_ids([i.id for i in scope], "S")
+    problems = (_check_ids([f.id for f in research.findings], "F") + _check_ids([i.id for i in scope], "S")
+                + _check_ids([q.id for q in plan.open_questions], "Q"))
     if not research.findings:
         problems.append("V1: no findings were handed in")
     if not plan.in_scope:
@@ -176,8 +194,9 @@ def audit_research(research: Research, input_files: list[Path], snapshots: dict[
 
 
 def audit_prd(prd: Prd, research: Research) -> AuditResult:
-    """V1, V2 and V6: requirements have valid IDs, cite in-scope items or findings, and cover the scope."""
-    problems = _check_ids([r.id for r in prd.requirements], "R")
+    """V1, V2, V6 and V7: requirements have valid IDs, cite in-scope items or findings, and cover the
+    scope; every open question is carried forward, and an assumed answer is encoded by a requirement."""
+    problems = _check_ids([r.id for r in prd.requirements], "R") + _check_ids([q.id for q in prd.open_questions], "Q")
     if not prd.requirements:
         problems.append("V1: no requirements were handed in")
     in_scope = {i.id for i in research.plan.in_scope}
@@ -189,6 +208,21 @@ def audit_prd(prd: Prd, research: Research) -> AuditResult:
     for item in research.plan.in_scope:
         if item.id not in cited:
             problems.append(f"V6: {item.id} is not covered by any requirement ({item.text})")
+
+    # V7: no open question disappears, and an assumption is written down as a requirement (D-047, D-048)
+    carried = {q.id for q in prd.open_questions}
+    for q in research.plan.open_questions:
+        if q.id not in carried:
+            problems.append(f"V7: {q.id} is not in the PRD's open questions ({q.text})")
+    requirements = {r.id for r in prd.requirements}
+    for q in prd.open_questions:
+        if q.assumption.strip() and not q.requirements:
+            problems.append(f"V7: {q.id} assumes an answer, but no requirement encodes it")
+        if not q.assumption.strip() and q.requirements:
+            problems.append(f"V7: {q.id} is left open, so it should list no requirements")
+        for r in q.requirements:
+            if r not in requirements:
+                problems.append(f"V7: {q.id} lists {r}, which is not in the PRD")
     return _result(problems, "PRD")
 
 

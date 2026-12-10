@@ -60,7 +60,7 @@ def _ids(description: str) -> dict:
     return {"type": "array", "items": {"type": "string"}, "description": description}
 
 
-# ---------- Researcher (D-036, D-038, D-040, D-042, D-044, D-045) ----------
+# ---------- Researcher (D-036, D-038, D-040, D-042, D-044, D-045, D-048) ----------
 
 RESEARCH_SEARCH_CAP = 5  # D-044: web searches per attempt
 
@@ -83,7 +83,8 @@ Scope plan:
 - in_scope: what will be built, numbered S1, S2, ... Each cites the findings it rests on.
 - out_of_scope: what won't be built, numbered on from the in-scope items (S IDs are unique across
   both lists), so the team knows it was left out on purpose.
-- open_questions: what you could not settle from the sources.
+- open_questions: what you could not settle from the sources, numbered Q1, Q2, ... Each one is
+  carried into the PRD and put to a human reviewer, so ask what the team really needs to know.
 
 Rules:
 - Always work through your tools. Read the input files with read_file; don't guess their contents.
@@ -135,7 +136,10 @@ RESEARCH_SUBMIT = {
             "goal": _text("The task in one or two sentences."),
             "in_scope": {"type": "array", "items": _SCOPE_ITEM},
             "out_of_scope": {"type": "array", "items": _SCOPE_ITEM},
-            "open_questions": {"type": "array", "items": {"type": "string"}},
+            "open_questions": {"type": "array", "items": _strict_object({
+                "id": _text("Q1, Q2, ..."),
+                "text": _text("A question the sources don't settle."),
+            })},
         }),
     }),
 }

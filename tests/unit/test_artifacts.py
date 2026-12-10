@@ -1,9 +1,9 @@
-"""Accepting the researcher's, analyst's and architect's hand-ins with rules V1–V5 (D-039). No model."""
+"""Accepting the researcher's, analyst's and architect's hand-ins with rules V1–V7 (D-039, D-043, D-048). No model."""
 
 import pytest
 
 from harness.artifacts import (
-    Finding, Plan, Prd, Requirement, Research, ScopeItem, Source, Spec, SpecCriterion, Unit,
+    Finding, Plan, Prd, PrdQuestion, Question, Requirement, Research, ScopeItem, Source, Spec, SpecCriterion, Unit,
     audit_prd, audit_research, audit_spec,
 )
 
@@ -21,9 +21,9 @@ def scope(id="S1", cites=("F1",)) -> ScopeItem:
     return ScopeItem(id=id, text="filter orders by status", cites=list(cites))
 
 
-def research(*findings: Finding, in_scope=None, out_of_scope=()) -> Research:
+def research(*findings: Finding, in_scope=None, out_of_scope=(), questions=()) -> Research:
     plan = Plan(goal="Filter orders.", in_scope=[scope()] if in_scope is None else list(in_scope),
-                out_of_scope=list(out_of_scope), open_questions=[])
+                out_of_scope=list(out_of_scope), open_questions=[Question(id=q, text="what does P mean?") for q in questions])
     return Research(findings=list(findings), plan=plan)
 
 
@@ -31,8 +31,12 @@ def finding(id="F1", location="orders.json", excerpt='"status": "P"') -> Finding
     return Finding(id=id, text="legacy status code P", source=Source(location=location, excerpt=excerpt))
 
 
-def prd(*reqs: Requirement) -> Prd:
-    return Prd(requirements=list(reqs))
+def prd(*reqs: Requirement, questions=()) -> Prd:
+    return Prd(requirements=list(reqs), open_questions=list(questions))
+
+
+def question(id="Q1", assumption="P means paid", requirements=("R1",)) -> PrdQuestion:
+    return PrdQuestion(id=id, text="what does P mean?", assumption=assumption, requirements=list(requirements))
 
 
 def req(id="R1", cites=("S1",)) -> Requirement:
@@ -227,3 +231,53 @@ def test_excerpt_may_quote_any_snapshot_of_the_url(orders, tmp_path):
     second.write_text("Page was redesigned.")
     result = audit_research(research(finding(location=URL, excerpt="P means paid")), [orders], {URL: [first, second]})
     assert result.verdict == "accept"
+
+
+# ---------- Open questions: V1, V7 (D-047, D-048) ----------
+
+
+def test_research_question_ids_are_checked():
+    result = audit_research(research(finding(), questions=("Q1", "Q1", "X2")), [], {})
+    assert "V1: Q1 is used more than once" in result.evidence
+    assert any(e.startswith("V1: 'X2' is not a valid Q ID") for e in result.evidence)
+
+
+def test_an_assumed_answer_encoded_by_a_requirement_is_accepted():
+    result = audit_prd(prd(req(), questions=[question()]), research(finding(), questions=("Q1",)))
+    assert result.verdict == "accept", result.evidence
+
+
+def test_a_question_left_open_is_accepted():
+    result = audit_prd(prd(req(), questions=[question(assumption="", requirements=())]),
+                       research(finding(), questions=("Q1",)))
+    assert result.verdict == "accept", result.evidence
+
+
+def test_the_analyst_may_raise_new_questions():
+    result = audit_prd(prd(req(), questions=[question("Q1"), question("Q2", "", ())]),
+                       research(finding(), questions=("Q1",)))
+    assert result.verdict == "accept", result.evidence
+
+
+def test_a_dropped_question_is_named():  # V7: the D-048 guarantee
+    result = audit_prd(prd(req(), questions=[question("Q1")]), research(finding(), questions=("Q1", "Q2")))
+    assert result.verdict == "reject"
+    assert "V7: Q2 is not in the PRD's open questions (what does P mean?)" in result.evidence
+
+
+def test_an_assumption_must_be_encoded_by_an_existing_requirement():
+    unencoded = audit_prd(prd(req(), questions=[question(requirements=())]), research(finding(), questions=("Q1",)))
+    assert "V7: Q1 assumes an answer, but no requirement encodes it" in unencoded.evidence
+    unknown = audit_prd(prd(req(), questions=[question(requirements=("R9",))]), research(finding(), questions=("Q1",)))
+    assert "V7: Q1 lists R9, which is not in the PRD" in unknown.evidence
+
+
+def test_a_question_left_open_lists_no_requirements():
+    result = audit_prd(prd(req(), questions=[question(assumption=" ", requirements=("R1",))]),
+                       research(finding(), questions=("Q1",)))
+    assert "V7: Q1 is left open, so it should list no requirements" in result.evidence
+
+
+def test_prd_question_ids_are_checked():
+    result = audit_prd(prd(req(), questions=[question("Q1"), question("Q1")]), research(finding(), questions=("Q1",)))
+    assert "V1: Q1 is used more than once" in result.evidence

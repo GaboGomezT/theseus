@@ -119,7 +119,8 @@ def test_researcher_submit_matches_the_research_artifact():
 HAND_IN = {
     "findings": [{"id": "F1", "text": "Status is stored as a code", "source": {"location": "orders.json", "excerpt": '"st": "P"'}}],
     "plan": {"goal": "Filter orders", "in_scope": [{"id": "S1", "text": "Filter by status", "cites": ["F1"]}],
-             "out_of_scope": [{"id": "S2", "text": "Pagination", "cites": []}], "open_questions": []},
+             "out_of_scope": [{"id": "S2", "text": "Pagination", "cites": []}],
+             "open_questions": [{"id": "Q1", "text": "Does P mean paid?"}]},
 }
 
 

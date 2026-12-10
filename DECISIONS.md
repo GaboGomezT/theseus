@@ -1051,3 +1051,72 @@ Implementation details presented with the chunk:
 **Consequences:** The first brief names the input files but doesn't include them; the researcher reads them with `read_file`, so every read is in its trail. A retry's brief appends the audit feedback and the rejected `Research` hand-in as JSON. Web snapshots from earlier attempts stay valid for V3, so a retry doesn't have to fetch a page again to keep quoting it.
 
 **Defense:** "The audit names the broken finding by ID, and the retry gets the hand-in that ID points to. It fixes F3 instead of starting over, and the record shows exactly what changed between attempts."
+
+## D-046: The product analyst sees only the accepted research
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A1, A3, A7
+- **Status:** Accepted
+
+**Question:** What can the product analyst see when it writes the PRD?
+
+**Options considered:**
+- (a) Only the accepted research, given in the brief, with no tools but `submit` (pros: findings are the only channel from sources to product, so every requirement traces through cites → F → a V3-verified excerpt; cheap / cons: it can't catch what the researcher missed, only flag it)
+- (b) The research plus `read_file`/`list_files` on the input files (pros: can double-check and add detail / cons: a requirement can rest on something no finding records, cited to a loosely related F, which is a false trace; blurs the researcher/analyst split of D-036)
+- (c) The research plus read access to the web snapshots (pros: full context of cited pages / cons: the same leak as (b), for web sources)
+
+**Decision:** (a).
+
+**Rationale:** The owner chose (a), "Only research".
+
+**Consequences:** The analyst's toolbox is empty; its only tool is `submit`. A fact reaches the PRD only as a finding, which matches the researcher's prompt ("nobody else reads the sources again"). Catching what the research missed is the M5 audit's job, not the analyst's.
+
+**Defense:** "A finding is the only way a fact travels from the sources to the product. If the analyst could read the files, a requirement could rest on something no finding records, and the trace would be a lie."
+
+## D-047: The PRD carries the open questions; the analyst may assume, and the review gate asks for confirmation
+- **Date:** 2026-12-09
+- **Milestone:** M3 (the grill session: M6)
+- **Requirements:** A1, A6, A7
+- **Status:** Accepted
+
+**Question:** The research hands in `open_questions` (D-042), e.g. "What does status `P` mean (paid or pending)?". What does the analyst do with them?
+
+**Options considered:**
+- (a) Settle each with a stated assumption, written as a requirement with its rationale (pros: no change to the PRD's shape; definite answers downstream / cons: a wrong guess flows on silently; only the rationale marks it as a guess)
+- (b) Carry them in the PRD as an `open_questions` list, each answered by an assumption or left open; the review gate shows them (pros: assumptions are first-class, checkable by a rule, and ready for the M6 review / cons: a bigger `Prd` and one more rule)
+- (c) Ignore them (pros: least work / cons: the research's doubts vanish at the PRD)
+
+**Decision:** (b), in the owner's words: "the PRD should carry it as an open questions list. If it has enough context, it can assume, but it should also ask for confirmation by the human reviewer in the review gate. For now, we auto approve because that's how we're deferring M6." And: "the analyst should probably have a grill session for these kind of open questions."
+
+**Rationale:** An assumption is fine when the research gives enough context, but it is still a question until a human confirms it.
+
+**Consequences:**
+- The PRD gains `open_questions`. Each carries the question, the analyst's assumption when it has enough context to make one (with the requirements that encode it), and is always put to the human reviewer for confirmation at the review gate (D-043).
+- Until M6 the gate auto-approves, so assumptions stand as written and the auto-approval is logged.
+- M6: the analyst holds a grill session on the open questions with the user. Its shape (who asks, when it ends, how answers re-enter the PRD) is decided with M6.
+
+**Defense:** "The researcher's doubts don't disappear at the PRD. The analyst may assume when it has the context, but every assumption is listed and goes to the human for confirmation; today that gate auto-approves, and that's logged."
+
+## D-048: Open questions get IDs, and rule V7 checks each one reaches the PRD
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A5, A7
+- **Status:** Accepted
+
+**Question:** The research's open questions are plain strings (D-042), so nothing can tell when one is dropped between the research and the PRD (D-047). How is the carry-forward checked?
+
+**Options considered:**
+- (a) Research questions get IDs (Q1, Q2, ...); the PRD's `open_questions` are `{id, question, assumption, requirements}`, reusing the research's Q ID (the analyst may add new ones); rule V7 checks it (pros: a dropped question is an audit failure, as V6 does for scope; the M6 gate gets a ready list / cons: changes D-042's plan schema, the researcher's submit and prompt)
+- (b) No IDs, no rule; the prompt asks the analyst to copy them (pros: no schema change / cons: a dropped question goes unnoticed, the silent loss M5 is about)
+- (c) Match questions by exact text (pros: no IDs / cons: rewording one word looks like dropping it)
+
+**Decision:** (a).
+
+**Rationale:** The owner chose (a).
+
+**Consequences:**
+- The research plan's `open_questions` becomes `[{id, text}]`; V1 checks the Q IDs.
+- The PRD's `open_questions` are `[{id, text, assumption, requirements}]`. `assumption` is empty when the analyst lacks the context to make one.
+- **V7:** every research Q appears in the PRD; an assumption is encoded by at least one requirement that exists; a question left open lists no requirements. V1 checks the PRD's Q IDs.
+
+**Defense:** "A question is tracked by ID like everything else. If the analyst drops one, the audit names it; if it assumes an answer, the audit makes sure a requirement carries that assumption, so the reviewer can confirm or overturn it."
