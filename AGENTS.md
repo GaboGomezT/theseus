@@ -4,7 +4,7 @@ This file provides guidance to AI coding agents (Claude Code, Codex, ...) workin
 
 ## What this repo is
 
-An interview challenge for Arkham: build a multi-agent "Research Agent Teams" harness (Planning → PRD → Spec → Implementation, a streaming orchestrator, ≥3 expert agents, an auditor with validation rules, and re-run logic). The challenge stresses that **delegation, task tracking, auditing and re-running must be hand-built**; libraries should only handle LLM calls.
+An interview challenge: build a multi-agent "Research Agent Teams" harness (Planning → PRD → Spec → Implementation, a streaming orchestrator, ≥3 expert agents, an auditor with validation rules, and re-run logic). The challenge stresses that **delegation, task tracking, auditing and re-running must be hand-built**; libraries should only handle LLM calls.
 
 **How we work:** the repo owner makes every engineering decision. Present the options and trade-offs, wait for a decision, then implement it in **small reviewable chunks**, stopping after each one. Don't make design choices that weren't discussed, and don't skip ahead to later milestones. Commit directly on `main`, and only when asked.
 
@@ -16,7 +16,7 @@ An interview challenge for Arkham: build a multi-agent "Research Agent Teams" ha
 
 ## Requirements
 
-**[A] Arkham's explicit requirements** (summarized from the challenge doc; the original text is in `CHALLENGE.md`, and it wins if the two disagree):
+**[A] The challenge's explicit requirements** (summarized from the challenge doc; the original text is in `CHALLENGE.md`, and it wins if the two disagree):
 - **A1** Planning → PRD → Spec → Implementation flow, producing a minimum viable solution; research on files or the web
 - **A2** All interaction goes through a streaming orchestrator agent
 - **A3** The orchestrator has ≥3 expert agents (the choice of roles is evaluated)
@@ -28,7 +28,7 @@ An interview challenge for Arkham: build a multi-agent "Research Agent Teams" ha
 - **A9** Presentation: live demo including Q&A through the system; architecture, performance and future improvements
 - **A10** Bonuses (optional): memory, self-improvement, agent hooks, low-level harnesses, gateway control, remote access, open-source or local models, security harnesses
 
-**[E] Ways to demonstrate them, suggested by an independent evaluator** (not Arkham requirements):
+**[E] Ways to demonstrate them, suggested by an independent evaluator** (not challenge requirements):
 - The first runnable milestone exercises failure and recovery: delegation, tracking, auditing and re-running together
 - An inspectable attempt record: the expert's brief, the auditor's evidence, the feedback given to the retry, the accept/stop reason
 - A tests-pass-but-wrong case: the spec drops a PRD requirement; the auditor finds the earliest affected step and only downstream work re-runs

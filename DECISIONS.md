@@ -1169,7 +1169,7 @@ Implementation details presented with the chunk:
 - **Requirements:** A1, A3, A7
 - **Status:** Accepted. Supersedes the researcher-as-first-phase part of D-036 and D-037, and D-046.
 
-**Question:** Is research a phase of the flow or a layer every phase can use? The owner raised it: "research is more of a layer than a step… an analyst that makes a PRD could do some research on some topic. The architect could do some research on maybe best practices." Arkham confirmed by email: Planning is the orchestrator breaking the work down and assigning it to the experts, with PRD, Spec and Implementation run by the experts; research is "essentially a web search layer", as complex as we see fit, and we're expected to have an opinion on why.
+**Question:** Is research a phase of the flow or a layer every phase can use? The owner raised it: "research is more of a layer than a step… an analyst that makes a PRD could do some research on some topic. The architect could do some research on maybe best practices." The challenge authors confirmed by email: Planning is the orchestrator breaking the work down and assigning it to the experts, with PRD, Spec and Implementation run by the experts; research is "essentially a web search layer", as complex as we see fit, and we're expected to have an opinion on why.
 
 **Options considered:**
 - (a) A shared toolset plus an evidence rule: every expert gets the research tools, each artifact carries its own findings, V3 checks them anywhere (pros: cheap, reuses everything / cons: no delegation inside an expert)
