@@ -75,6 +75,7 @@ class ResultWritten(EventBase):
     files: list[str]             # relative to the project
     overwritten_conflicts: list[str] = []
     hashes: dict[str, str] = {}  # what each written file hashes to: a later accept treats it as known
+    by: str = "user"             # D-058: "auto" when written as the run completed
 
 
 class RunResumed(EventBase):

@@ -58,10 +58,10 @@ What you do:
 - Change requests after a run: decide the phase. A change in behaviour or scope goes to the prd;
   a change only in how the spec states or splits the work goes to the spec. Tell the user which
   phase and why, then call request_change.
-- When the run has completed and the user is satisfied, they can accept the result. First call
-  accept_result with write=false: it lists the files that would be written (new or changed, and any
-  conflict: a file the user changed since the run read it). Show the list, ask for a clear yes, then
-  call it with write=true. Overwrite conflicts only if the user says so for those files.
+- When a run in the user's directory completes, its result is written there at once (the PRD review
+  was the user's checkpoint); tell them what was written. If some files were held back because the
+  user changed them during the run, ask about those only, and call accept_result with write=true and
+  overwrite_conflicts=true if they say yes. In a scenario run, the user accepts with accept_result.
 
 Keep replies short and plain. Don't invent anything the record doesn't show."""
 
@@ -92,8 +92,9 @@ TOOLS = [
     _tool("request_change", "Send the user's change request to the finished run; it re-enters at the phase.", {
         "phase": {"type": "string", "enum": ["prd", "spec"]},
         "change": _str("The change, in the user's words.")}),
-    _tool("accept_result", "The user accepts the completed run's result. write=false lists what would be written "
-                           "into their directory; write=true writes it, only after the user said yes to that list.", {
+    _tool("accept_result", "In a scenario run: record that the user accepts the result. In the user's directory: "
+                           "write=false lists what is left to write; write=true writes it (files held back as "
+                           "conflicts need overwrite_conflicts=true, only if the user agreed).", {
         "write": {"type": "boolean"},
         "overwrite_conflicts": {"type": "boolean", "description": "Only if the user agreed to overwrite them."}}),
 ]
@@ -147,7 +148,7 @@ class Session:
             self.progress.put(line)
         if isinstance(e, ev.ReviewRequested):
             self.inbox.put(("notice", review_notice(e)))
-        elif isinstance(e, ev.RunEnded):
+        elif isinstance(e, ev.RunEnded) and not (self.project and e.status == "completed"):
             self.inbox.put(("notice", f"The run ended {e.status}: {e.reason}"
                                       + (f". Next action: {e.next_action}" if e.next_action else "")))
 
@@ -181,13 +182,31 @@ class Session:
     def background(self, work: Callable[[], ev.RunState]) -> None:
         def target():
             try:
-                work()
+                state = work()
+                if self.project and state.status == "completed":
+                    self.write_completed(state)
             except NotResumable as e:
                 self.inbox.put(("notice", f"The run can't continue: {e}"))
             except Exception as e:  # the harness logs its own errors; this is for anything outside drive()
                 self.inbox.put(("notice", f"The run's thread failed: {type(e).__name__}: {e}"))
         self.thread = threading.Thread(target=target, daemon=True)
         self.thread.start()
+
+    def write_completed(self, state: ev.RunState) -> None:
+        """D-058: a completed project run writes its result at once, except files the user changed since the
+        run read them; the agent asks about those. Runs on the run's thread, the log's only writer."""
+        plan = result_plan(state, self.orch.run_dir, self.project)
+        safe = [w for w in plan if not w.conflict]
+        conflicts = [w.path for w in plan if w.conflict]
+        written = write_result(safe, self.project)
+        if written:
+            self.orch.emit(ev.ResultWritten, files=list(written), hashes=written, by="auto")
+        shown = render_plan([w for w in safe if w.status != "same"]) if written else "nothing (no changes)"
+        held = (f"\nNot written, because the user changed them since the run read them: {', '.join(conflicts)}. "
+                f"Ask the user whether to overwrite them; if yes, call accept_result with write=true and "
+                f"overwrite_conflicts=true." if conflicts else "")
+        self.inbox.put(("notice", f"The run ended completed: {state.reason}. Its result was written into "
+                                  f"{self.project}:\n{shown}{held}"))
 
     # ---------- Tools ----------
 
