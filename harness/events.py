@@ -88,6 +88,7 @@ class TaskCreated(EventBase):
     function: str | None = None  # its public function
     parent: str | None = None    # D-051: a research sub-task's caller, e.g. "T1"
     parent_attempt: int | None = None  # the caller's attempt that delegated it
+    folder: str | None = None    # D-054: where it works, when not the default (a rebuilt unit, e.g. "U1.2/tests")
 
 
 class ReviewDecided(EventBase):
@@ -100,6 +101,27 @@ class ReviewDecided(EventBase):
     by: str                      # "auto" until M6; then the user
     reason: str
     to_confirm: list[str] = []   # the open questions and assumptions the reviewer is asked to confirm
+
+
+class TaskReopened(EventBase):
+    """D-054: an auditor's sweep found the fault upstream, so this phase runs again. Its attempts so far
+    no longer count; its next brief carries the reason (when it was the phase at fault)."""
+
+    type: Literal["task_reopened"] = "task_reopened"
+    task_id: str
+    by: str                      # the sweep that found it, e.g. "T2.A1"
+    reason: str
+    blamed: bool                 # True: its own hand-in was at fault; False: it builds on one that was
+    after_attempt: int           # its last attempt before the reopen (0: none)
+
+
+class TaskSuperseded(EventBase):
+    """D-054: work built on a phase that was reopened; replaced by new tasks from the new spec."""
+
+    type: Literal["task_superseded"] = "task_superseded"
+    task_id: str
+    by: str
+    reason: str
 
 
 class TaskAccepted(EventBase):
@@ -293,6 +315,8 @@ Event = Annotated[
     | HarnessError
     | TaskCreated
     | ReviewDecided
+    | TaskReopened
+    | TaskSuperseded
     | TaskAccepted
     | TaskStopped
     | AttemptStarted
@@ -423,10 +447,18 @@ class TaskState(BaseModel):
     function: str | None = None
     parent: str | None = None
     parent_attempt: int | None = None
-    status: Literal["pending", "running", "accepted", "stopped"] = "pending"
+    folder: str | None = None
+    status: Literal["pending", "running", "accepted", "stopped", "superseded"] = "pending"
     attempts: list[AttemptState] = []
     final_reason: str | None = None
     next_action: str | None = None          # set when stopped
+    reopens: list[TaskReopened] = []        # D-054
+    reopened_after: int = 0                 # attempts up to this number belong to before the last reopen
+
+    @property
+    def current(self) -> list[AttemptState]:
+        """The attempts since the last reopen: the ones that decide and count (D-054)."""
+        return [a for a in self.attempts if a.n > self.reopened_after]
 
 
 class RunState(BaseModel):
@@ -493,8 +525,16 @@ def replay(events: list[Event]) -> RunState:
                     task_id=e.task_id, expert=e.expert, goal=e.goal,
                     criteria=e.criteria, depends_on=e.depends_on,
                     unit=e.unit, module=e.module, function=e.function,
-                    parent=e.parent, parent_attempt=e.parent_attempt,
+                    parent=e.parent, parent_attempt=e.parent_attempt, folder=e.folder,
                 )
+            case TaskReopened():
+                t = task(e.task_id)
+                t.status, t.final_reason, t.next_action = "pending", None, None
+                t.reopens.append(e)
+                t.reopened_after = e.after_attempt
+            case TaskSuperseded():
+                t = task(e.task_id)
+                t.status, t.final_reason = "superseded", e.reason
             case ReviewDecided():
                 task(e.task_id)
                 run.reviews.append(e)

@@ -116,6 +116,10 @@ def render_task(t: TaskState, max_attempts: int, show_steps: bool) -> list[str]:
     for a in t.attempts:
         lines.append("")
         lines.extend(render_attempt(a, max_attempts, show_steps))
+        for r in t.reopens:  # D-054
+            if r.after_attempt == a.n:
+                why = "sent back" if r.blamed else "rebuilt on a revised upstream"
+                lines += ["", f"  REOPENED by {r.by} ({why}): {r.reason}"]
     return lines
 
 
@@ -176,7 +180,7 @@ def render_board(run: RunState) -> str:
 def _accepted(run: RunState, expert: str) -> tuple[TaskState, AttemptState] | None:
     for t in run.tasks.values():
         if t.expert == expert and t.status == "accepted":
-            return t, next(a for a in t.attempts if a.audit and a.audit.verdict == "accept")
+            return t, [a for a in t.attempts if a.audit and a.audit.verdict == "accept"][-1]
     return None
 
 
@@ -219,7 +223,8 @@ def render_trace(run: RunState, finding_id: str) -> str:
     lines.append("→ tests")
     found = False
     for t in run.tasks.values():
-        a = next((a for a in t.attempts if a.audit and a.audit.verdict == "accept"), None)
+        a = [a for a in t.attempts if a.audit and a.audit.verdict == "accept"][-1:]
+        a = a[0] if a and t.status == "accepted" else None
         if t.expert == "test_writer" and a and a.tests:
             for case in a.tests.tests:
                 if case.criterion in crit_ids:
@@ -270,6 +275,10 @@ def _trail_line(e) -> tuple[str, str | None]:
             return f"audit: {e.verdict}{failed}", None
         case ev.TaskAccepted():
             return f"task accepted: {e.reason}", None
+        case ev.TaskReopened():
+            return f"⟲ task reopened by {e.by} ({'sent back' if e.blamed else 'upstream revised'}): {e.reason}", None
+        case ev.TaskSuperseded():
+            return f"task superseded by {e.by}: {e.reason}", None
         case ev.TaskStopped():
             return f"task stopped: {e.reason} | next action: {e.next_action}", None
         case ev.HarnessError():

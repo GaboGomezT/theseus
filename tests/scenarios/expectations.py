@@ -23,7 +23,7 @@ def query_problems(state: RunState, run_dir: Path, query: dict) -> list[str]:
                 None)
     if impl is None:
         return ["query: no accepted implementer to query"]
-    folder = run_dir / (f"{impl.unit}/workspace" if impl.unit else "workspace")
+    folder = run_dir / (impl.folder or (f"{impl.unit}/workspace" if impl.unit else "workspace"))
     module = Path(impl.module or "").stem
     kwargs = query.get("kwargs", {})
     call = f"{impl.function}({query['arg']!r}" + "".join(f", {k}={v!r}" for k, v in kwargs.items()) + ")"

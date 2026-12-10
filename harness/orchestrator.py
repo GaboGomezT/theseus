@@ -141,14 +141,15 @@ class Task:
     parent_attempt: int | None = None
 
 
-def unit_tasks(n: int, unit, goal: str) -> list[Task]:
-    """D-037: the test-writer + implementer pair for the n-th spec unit (0-based)."""
-    tests, code = f"T{3 + 2 * n}", f"T{4 + 2 * n}"
+def unit_tasks(k: int, unit, goal: str, root: str) -> list[Task]:
+    """D-037: the test-writer + implementer pair for a spec unit, numbered T{k} and T{k+1}, working in
+    {root}/tests and {root}/workspace (D-054: a rebuilt unit gets new IDs and a new folder)."""
+    tests, code = f"T{k}", f"T{k + 1}"
     criteria = [ev.Criterion(id=c.id, text=c.text) for c in unit.criteria]
     common = dict(criteria=criteria, module=f"{unit.module}.py", function=unit.function, unit=unit.id,
                   goal=f"Implement `{unit.signature}` in `{unit.module}.py`. It is part of this task: {goal}")
-    return [Task(tests, TEST_WRITER, f"{unit.id}/tests", ["T2"], **common),
-            Task(code, IMPLEMENTER, f"{unit.id}/workspace", [tests], **common)]
+    return [Task(tests, TEST_WRITER, f"{root}/tests", ["T2"], **common),
+            Task(code, IMPLEMENTER, f"{root}/workspace", [tests], **common)]
 
 
 class Orchestrator:
@@ -232,15 +233,15 @@ class Orchestrator:
     def create(self, t: Task) -> None:
         self.emit(ev.TaskCreated, task_id=t.task_id, expert=t.expert.role, goal=t.goal, criteria=t.criteria,
                   depends_on=t.depends_on, unit=t.unit, module=t.module, function=t.function,
-                  parent=t.parent, parent_attempt=t.parent_attempt)
+                  parent=t.parent, parent_attempt=t.parent_attempt, folder=t.folder if t.unit else None)
 
     def sync_tasks(self) -> None:
         """D-029: tasks created during the run (the spec's units) come back from the log on a resume."""
         known = {t.task_id for t in self.tasks}
         for ts in self.state().tasks.values():
-            if ts.task_id not in known and ts.parent is None:  # research sub-tasks run inside their caller
+            if ts.task_id not in known and ts.parent is None and ts.status != "superseded":  # sub-tasks run in their caller
                 expert = EXPERTS[ts.expert]
-                folder = f"{ts.unit}/tests" if expert is TEST_WRITER else f"{ts.unit}/workspace"
+                folder = ts.folder or (f"{ts.unit}/tests" if expert is TEST_WRITER else f"{ts.unit}/workspace")
                 self.tasks.append(Task(ts.task_id, expert, folder, ts.depends_on, goal=ts.goal, criteria=ts.criteria,
                                        module=ts.module, function=ts.function, unit=ts.unit))
 
@@ -281,7 +282,14 @@ class Orchestrator:
             i = 0
             while i < len(self.tasks):
                 t = self.tasks[i]
-                if not self.run_task(t):
+                outcome = self.run_task(t)
+                if outcome is None:  # D-054: an earlier phase was reopened; go back to the first unfinished task
+                    run = self.state()
+                    self.tasks = [x for x in self.tasks if run.tasks[x.task_id].status != "superseded"]
+                    i = next(j for j, x in enumerate(self.tasks) if run.tasks[x.task_id].status != "accepted")
+                    self.write_views()
+                    continue
+                if not outcome:
                     not_started = [x.task_id for x in self.tasks[i + 1:]]
                     reason = f"{t.task_id} stopped" + (f"; {', '.join(not_started)} not started" if not_started else "")
                     self.emit(ev.RunEnded, status="stopped", reason=reason)
@@ -311,7 +319,8 @@ class Orchestrator:
         run = self.state()
         if t.expert is ANALYST:
             prd = self.hand_in(ANALYST, Prd)
-            if not any(r.task_id == t.task_id for r in run.reviews):  # D-043, D-047: auto until M6
+            reviewed = sum(r.task_id == t.task_id for r in run.reviews)
+            if reviewed <= len(run.tasks[t.task_id].reopens):  # D-043, D-047: auto until M6; again if revised
                 self.emit(ev.ReviewDecided, task_id=t.task_id, gate="prd", decision="approved", by="auto",
                           reason=AUTO_REVIEW, to_confirm=[
                               f"{q.id}: {q.text} → resolved: {q.resolution}" for q in prd.open_questions])
@@ -319,9 +328,14 @@ class Orchestrator:
         elif t.expert is ARCHITECT:
             spec = self.hand_in(ARCHITECT, Spec)
             (self.run_dir / "spec.md").write_text(render_spec(spec))
-            if not any(ts.unit for ts in run.tasks.values()):  # D-037: each unit's tasks, logged once
+            if not any(ts.unit and ts.status != "superseded" for ts in run.tasks.values()):  # D-037: logged once
+                k = 1 + max(int(i[1:]) for i in run.tasks if "." not in i)
                 for n, unit in enumerate(spec.units):
-                    for pair in unit_tasks(n, unit, self.scenario.goal):
+                    root, gen = unit.id, 1
+                    while (self.run_dir / root).exists():  # D-054: a rebuilt unit doesn't reuse old files
+                        gen += 1
+                        root = f"{unit.id}.{gen}"
+                    for pair in unit_tasks(k + 2 * n, unit, self.scenario.goal, root):
                         self.create(pair)
                         self.tasks.append(pair)
         self.write_views()
@@ -380,9 +394,13 @@ class Orchestrator:
                   turns_used=sum(isinstance(x, ev.ModelTurn) for x in a.steps),
                   elapsed_s=(last_ts - a.started_at).total_seconds() if a.started_at else 0.0, error=note)
 
+    @staticmethod
+    def accepted_attempt(ts: ev.TaskState) -> ev.AttemptState:
+        """The attempt a task was (last) accepted on: after a reopen (D-054), the newest one."""
+        return [a for a in ts.attempts if a.audit and a.audit.verdict == "accept"][-1]
+
     def hand_in_of(self, task_id: str) -> dict:
-        ts = self.state().tasks[task_id]
-        return next(a for a in ts.attempts if a.audit and a.audit.verdict == "accept").submission
+        return self.accepted_attempt(self.state().tasks[task_id]).submission
 
     def research_sources(self) -> dict[str, Path]:
         """What a researcher can read, by the name it sees, mapped to the originals (for V3)."""
@@ -396,8 +414,7 @@ class Orchestrator:
         """The accepted hand-in of the task this expert did, from the log, as its artifact."""
         for ts in self.state().tasks.values():
             if ts.expert == expert.role and ts.status == "accepted":
-                a = next(a for a in ts.attempts if a.audit and a.audit.verdict == "accept")
-                return model.model_validate(a.submission)
+                return model.model_validate(self.accepted_attempt(ts).submission)
         raise LookupError(f"no accepted {expert.role} hand-in in the log")
 
     @staticmethod
@@ -409,6 +426,9 @@ class Orchestrator:
         s = self.scenario
         feedback = self.feedback_for(t, attempts)
         previous = self.previous_hand_in(attempts)
+        ts = self.state().tasks[t.task_id]
+        if not attempts and ts.reopens and ts.reopens[-1].blamed:  # D-054: sent back by the auditor
+            feedback, previous = ts.reopens[-1].reason, self.accepted_attempt(ts).submission
         if t.expert is AUDITOR:
             phase, phases, material, _ = self.sweep_material(t)
             return AUDITOR.build_brief(phase, phases, material, feedback, previous)
@@ -450,10 +470,14 @@ class Orchestrator:
         brief_criteria = [c for c in t.criteria if c.id not in dropped]
 
         while True:
-            task = self.state().tasks[t.task_id]
+            run = self.state()
+            task = run.tasks[t.task_id]
             if task.status == "accepted":
                 return True
-            last = task.attempts[-1] if task.attempts else None
+            if task.status == "superseded" or any(run.tasks[d].status != "accepted" for d in t.depends_on):
+                return None  # D-054: an earlier phase was reopened; the drive loop goes back to it
+            current = task.current
+            last = current[-1] if current else None
 
             # D-029: finish whatever the log shows as unfinished, without redoing any logged step.
             if last and last.ended_by is None:
@@ -463,8 +487,10 @@ class Orchestrator:
                 self.current = (t.task_id, last.n)
                 self.audit(t, last.n, last.submission or {})
                 continue
+            if last and last.audit and last.audit.verdict == "reject" and self.reopen_upstream(t, last.n):
+                return None  # D-054: the sweep blamed an earlier phase, now reopened
             if last and last.audit and last.audit.verdict == "accept":
-                counted = sum(a.charged for a in task.attempts)
+                counted = sum(a.charged for a in current)
                 where = f"{last.n}/{self.max_attempts}" if counted == last.n else \
                     f"{last.n} ({counted}/{self.max_attempts} counted)"
                 self.emit(ev.TaskAccepted, task_id=t.task_id, attempt=last.n, reason=f"accepted on attempt {where}")
@@ -479,13 +505,13 @@ class Orchestrator:
                                       "task or its inputs so they can be met, then start a new run.")
                 return False
 
-            # D-034: only attempts charged to the expert count toward the limit.
-            if sum(a.charged for a in task.attempts) >= self.max_attempts:
-                self.stop(t, task)
+            # D-034: only attempts charged to the expert count toward the limit (D-054: since the last reopen).
+            if sum(a.charged for a in current) >= self.max_attempts:
+                self.stop(t, task.model_copy(update={"attempts": current}))
                 return False
 
-            n = (last.n if last else 0) + 1
-            brief = self.brief_for(t, task.attempts, brief_criteria)
+            n = (task.attempts[-1].n if task.attempts else 0) + 1
+            brief = self.brief_for(t, current, brief_criteria)
             self.current = (t.task_id, n)
             self.emit(ev.AttemptStarted, task_id=t.task_id, attempt=n, expert=t.expert.role, brief=brief)
             for c in sorted(dropped):
@@ -595,7 +621,7 @@ class Orchestrator:
     def accepted_suite(self, t: Task) -> tuple[Path, list[str]]:
         """The implementer's test-writer task's accepted audit folder and test files, from the log (D-029)."""
         tests = t.depends_on[0]
-        a = next(a for a in self.state().tasks[tests].attempts if a.audit and a.audit.verdict == "accept")
+        a = self.accepted_attempt(self.state().tasks[tests])
         files = (a.submission or {}).get("files", [])
         return self.run_dir / "audit" / f"{tests}-attempt-{a.n}", [Path(f).name for f in files]
 
@@ -672,14 +698,47 @@ class Orchestrator:
                                tests=rules.tests)
         lines = [f"[{', '.join(p.ids)}] ({p.phase}) {p.problem} Fix: {p.fix}" for p in v.problems]
         earliest = min((p.phase for p in v.problems), key=PHASES.index)
-        if earliest != phase:  # D-054 (4): reopening an earlier phase comes in the next chunk
-            raise RunHalted("stopped", f"sweep {sub_id} of {t.task_id} blames the {earliest}: " + "; ".join(lines),
-                            f"Reopening the {earliest} isn't built yet; start a new run.")
+        if earliest != phase:  # D-054 (4): run_task reopens that phase once this verdict is logged
+            return AuditResult(verdict="reject", evidence=rules.evidence + [
+                f"FAIL sweep {sub_id}: {v.summary} The fault is in the {earliest}, which is reopened."] + lines,
+                feedback="", tests=rules.tests)
         mine = [x for x, p in zip(lines, v.problems) if p.phase == phase]
         return AuditResult(
             verdict="reject", evidence=rules.evidence + [f"FAIL sweep {sub_id}: {v.summary}"] + mine,
             feedback=f"The auditor ({sub_id}) found problems in your {phase}:\n" + "\n".join(f"- {x}" for x in mine),
             tests=rules.tests)
+
+    def reopen_upstream(self, t: Task, n: int) -> bool:
+        """D-054 (4): if attempt n's sweep blamed an earlier phase, reopen it and the phases after it, and
+        supersede the unit tasks built on them. Safe to repeat on a resume: a reopen is logged once."""
+        run = self.state()
+        sweep = next((run.tasks[i] for i in self.sweep_ids(t.task_id)
+                      if run.tasks[i].parent_attempt == n and run.tasks[i].status == "accepted"), None)
+        if sweep is None:
+            return False
+        v = SweepVerdict.model_validate(self.hand_in_of(sweep.task_id))
+        if v.verdict == "pass":
+            return False
+        earliest = min((p.phase for p in v.problems), key=PHASES.index)
+        if earliest == SWEPT[t.expert.role]:
+            return False
+        if any(r.by == sweep.task_id for ts in run.tasks.values() for r in ts.reopens):
+            return True  # already reopened (e.g. before a crash)
+        problems = "\n".join(f"- [{', '.join(p.ids)}] ({p.phase}) {p.problem} Fix: {p.fix}" for p in v.problems)
+        found = f"The auditor ({sweep.task_id}), sweeping {t.task_id} attempt {n}, found:\n{problems}"
+        phases = [x for x in self.tasks if x.parent is None and x.unit is None]  # T1 analyst, T2 architect
+        first = next(i for i, x in enumerate(phases) if SWEPT[x.expert.role] == earliest)
+        for i, x in enumerate(phases[first:]):
+            last = run.tasks[x.task_id].attempts[-1].n if run.tasks[x.task_id].attempts else 0
+            reason = (f"{found}\nYour {earliest} is sent back: fix what is named, keep what was right." if i == 0
+                      else f"The {earliest} you build on was revised. {found}")
+            self.emit(ev.TaskReopened, task_id=x.task_id, by=sweep.task_id, reason=reason, blamed=i == 0,
+                      after_attempt=last)
+        for ts in run.tasks.values():
+            if ts.unit and ts.status != "superseded":
+                self.emit(ev.TaskSuperseded, task_id=ts.task_id, by=sweep.task_id,
+                          reason=f"built on the {earliest} that {sweep.task_id} sent back; rebuilt from the new spec")
+        return True
 
     def sweep_material(self, sub: Task) -> tuple[str, list[str], dict, set[str]]:
         """What the auditor reviews for the hand-in it sweeps: (phase, phases it may blame, material, known IDs)."""

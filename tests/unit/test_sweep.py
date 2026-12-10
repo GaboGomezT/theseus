@@ -134,3 +134,52 @@ def test_the_weakened_spec_passes_every_rule_and_is_caught_by_the_sweep(tmp_path
     assert not second.faults and second.submission == dated_spec()  # fired once
     problems = check(state, filter_orders.VARIANTS["dropped-requirement"]["expected"], tmp_path / "r1")
     assert [p for p in problems if not p.startswith("query:")] == []
+
+
+# ---------- Blaming an earlier phase: reopen it and rebuild what was built on it (D-054 (4)) ----------
+
+
+def test_a_spec_sweep_that_blames_the_prd_reopens_it_then_the_spec(tmp_path):
+    blame = fail(phase="prd", ids=["R1"], problem="R1 contradicts F1.", fix="Make R1 follow F1.")
+    script = ANALYST_WITH_RESEARCH + submit(spec()) + blame + swept(PRD) + swept(spec()) + UNITS
+    state, client = run(tmp_path, script)
+    assert state.status == "completed", state.reason
+    t1, t2 = state.tasks["T1"], state.tasks["T2"]
+    assert [(a.n, a.audit.verdict) for a in t1.attempts] == [(1, "accept"), (2, "accept")]
+    assert [(a.n, a.audit.verdict) for a in t2.attempts] == [(1, "reject"), (2, "accept")]
+    assert [(r.by, r.blamed, r.after_attempt) for r in t1.reopens + t2.reopens] == [("T2.A1", True, 1), ("T2.A1", False, 1)]
+    assert "The fault is in the prd, which is reopened." in t2.attempts[0].audit.evidence[1]
+    analyst_again = t1.attempts[1].brief
+    assert "[R1] (prd) R1 contradicts F1. Fix: Make R1 follow F1." in analyst_again
+    assert json.loads(analyst_again.split("Your previous PRD:\n", 1)[1]) == PRD
+    assert "Your previous spec" not in t2.attempts[1].brief  # rebuilt on the new PRD, not sent back
+    assert len(state.reviews) == 2  # the revised PRD goes through the gate again
+    assert "T4" in state.tasks and "T5" not in state.tasks  # no units existed yet, so none were rebuilt
+    assert "REOPENED by T2.A1 (sent back)" in render_run(state)
+
+
+def test_a_tests_sweep_that_blames_the_spec_supersedes_the_unit_and_rebuilds_it(tmp_path):
+    blame = fail(phase="spec", ids=["C2"], problem="C2 can't be tested as written.", fix="Restate C2.")
+    script = (ANALYST_WITH_RESEARCH + swept(spec()) + UNITS[:2] + blame  # T3's suite, then its sweep blames the spec
+              + swept(spec()) + UNITS)
+    state, _ = run(tmp_path, script)
+    assert state.status == "completed", state.reason
+    assert {t: state.tasks[t].status for t in ("T1", "T2", "T3", "T4", "T5", "T6")} == {
+        "T1": "accepted", "T2": "accepted", "T3": "superseded", "T4": "superseded", "T5": "accepted", "T6": "accepted"}
+    assert len(state.tasks["T1"].attempts) == 1  # upstream of the fault: untouched
+    assert state.tasks["T4"].attempts == []      # never started: its suite was sent back first
+    assert (state.tasks["T5"].folder, state.tasks["T6"].folder) == ("U1.2/tests", "U1.2/workspace")
+    assert "[C2] (spec) C2 can't be tested as written." in state.tasks["T2"].attempts[1].brief
+    assert check(state, filter_orders.VARIANTS["end-to-end"]["expected"], tmp_path / "r1") == []
+    board = render_board(state)
+    assert "| T3 | test_writer | T2 | superseded |" in board and "| T5 | test_writer | T2 | accepted |" in board
+
+
+def test_a_reopen_is_logged_once_even_if_the_run_resumes_after_it(tmp_path):
+    blame = fail(phase="prd", ids=["R1"])
+    run(tmp_path, ANALYST_WITH_RESEARCH + submit(spec()) + blame)  # the script ends during T1's second attempt
+    orch = Orchestrator(FakeClient(swept(PRD) + swept(spec()) + UNITS), Scenario.load(filter_orders, "end-to-end"),
+                        runs_root=tmp_path, run_id="r1", sleep=lambda s: None)
+    state = orch.resume()
+    assert state.status == "completed", state.reason
+    assert [r.by for r in state.tasks["T1"].reopens] == ["T2.A1"]

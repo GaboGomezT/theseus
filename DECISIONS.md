@@ -1248,4 +1248,6 @@ Implementation details presented with the chunk:
 
 **Rationale:** The owner's choices above.
 
+**Consequences:** One `audit_completed` per attempt, written after the sweep. A sweep is a sub-task like research, so it has its own log trail, its verdict is checked by rule V9, and a crash mid-sweep is finished on resume. Reopen and supersede are logged events (`task_reopened`, `task_superseded`); attempts before a reopen no longer count, and a revised PRD goes through the review gate again. The staged variant exercises the same-phase path; the upstream paths (spec sweep → PRD, tests sweep → spec) are shown by unit tests.
+
 **Defense:** "Rules check that every link exists; the auditor checks that each link is true. It reviews every phase before the next one spends tokens on it, and when it finds the fault upstream, only that phase and what was built on it run again."
