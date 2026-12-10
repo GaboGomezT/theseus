@@ -157,7 +157,7 @@ Scenarios check that Theseus behaves correctly when something goes wrong. Each v
 - the API is overloaded;
 - the process dies in the middle of a task.
 
-The check is on how the run ends: retried, recovered, or stopped with a reason and a next action. Two variants with nothing staged check that the full flow works and that research shapes the product.
+The check is on how the run ends: retried, recovered, or stopped with a reason and a next action. One variant, `end-to-end`, stages nothing: it checks that the full flow works and that research shapes the product.
 
 All variants use the same small task: implement `filter_orders(status)` over an `orders.json` where some old orders use the legacy status code `"P"` instead of `"paid"`. Each has fixed input files and an expected outcome. They run the whole team against the real model, so they cost API calls.
 
