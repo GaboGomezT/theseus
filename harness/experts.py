@@ -411,7 +411,9 @@ criterion it checks). You review one phase's hand-in against what it builds on:
   cites a requirement but tests something else leaves that requirement untested even though every
   citation exists. Is anything the PRD requires missing from what the criteria actually check?
 - Tests: does each test really check its criterion, with inputs that would fail a wrong
-  implementation?
+  implementation? You review one unit's tests. If what you review lists
+  other_units_not_under_review, those units have their own criteria and tests: a requirement their
+  criteria cover is covered, so don't blame the spec for leaving it out of this unit (D-063).
 
 If what you review lists user_decisions, they are the user's own later decisions: they override the
 task's text where the two differ, so following them is right, not a fault.

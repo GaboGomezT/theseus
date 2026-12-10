@@ -158,3 +158,12 @@ def test_superseded_units_are_not_built_on(tmp_path):
     s.orch.emit(ev.TaskSuperseded, task_id="T4", by="CR1", reason="rebuilt")
     assert [o.path for o in unit_outputs(s.orch.state(), s.orch.run_dir, before="U2")] == ["test_inches.py"]
     assert [o.unit for o in unit_outputs(run, s.orch.run_dir)] == ["U1", "U1", "U1", "U2", "U2"]
+
+
+def test_the_auditor_sweeping_one_units_tests_sees_the_other_units(tmp_path):  # D-063
+    s = run_session(project(tmp_path))
+    state = s.orch.state()
+    u1_sweep = state.tasks["T3.A1"].attempts[0].brief
+    assert '"other_units_not_under_review"' in u1_sweep and "feet_to_cm(1) == 30.48" in u1_sweep
+    u2_sweep = state.tasks["T5.A1"].attempts[0].brief
+    assert "inches_to_cm(1) == 2.54" in u2_sweep.split('"other_units_not_under_review"', 1)[1]

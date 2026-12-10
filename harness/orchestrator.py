@@ -47,6 +47,7 @@ MAX_ATTEMPTS = 3  # D-004
 # D-054: the phases the auditor agent sweeps once their rules pass, and its budget per phase.
 SWEPT = {ANALYST.role: "prd", ARCHITECT.role: "spec", TEST_WRITER.role: "tests"}
 SWEEPS_PER_PHASE = 3
+REOPENS_PER_PHASE = 3  # D-063: sweeps of later phases may send one phase back at most this often (per change request)
 WEAKENED_TEXT = "{function} can be called with only its first argument and returns a list."
 
 CRASH_EXIT_CODE = 75  # D-030: the crash-after-submit fault's exit status
@@ -818,6 +819,15 @@ class Orchestrator:
             return False
         if any(r.by == sweep.task_id for ts in run.tasks.values() for r in ts.reopens):
             return True  # already reopened (e.g. before a crash)
+        blamed = next(x for x in self.tasks if x.parent is None and x.unit is None and SWEPT[x.expert.role] == earliest)
+        sent_back = 0  # D-063: times a sweep sent this phase back since the last change request
+        for r in run.tasks[blamed.task_id].reopens:
+            sent_back = 0 if r.by.startswith("CR") else sent_back + r.blamed
+        if sent_back >= REOPENS_PER_PHASE:
+            raise RunHalted("stopped", f"the auditor sent the {earliest} ({blamed.task_id}) back {sent_back + 1} times "
+                            f"({sweep.task_id} was the last): the auditor and the {blamed.expert.role} keep disagreeing",
+                            f"Read the auditor's problems (show --expert auditor) and {blamed.task_id}'s last hand-in; "
+                            f"change the task or its inputs, or request a change that settles the disagreement.")
         problems = "\n".join(f"- [{', '.join(p.ids)}] ({p.phase}) {p.problem} Fix: {p.fix}" for p in v.problems)
         self.reopen(earliest, sweep.task_id, f"The auditor ({sweep.task_id}), sweeping {t.task_id} attempt {n}, "
                                              f"found:\n{problems}")
@@ -862,13 +872,18 @@ class Orchestrator:
         else:
             spec = self.hand_in(ARCHITECT, Spec)
             unit = next(u for u in spec.units if u.id == parent.unit)
-            known |= {unit.id} | {c.id for c in unit.criteria}
+            others = [u for u in spec.units if u.id != unit.id]  # D-063: a requirement may be another unit's job
+            known |= {u.id for u in spec.units} | {c.id for u in spec.units for c in u.criteria}
             folder = self.run_dir / next(x.folder for x in self.tasks if x.task_id == parent.task_id)
             tests = {f: (folder / f).read_text() for f in submission.get("files", []) if (folder / f).is_file()}
             attempt = next(a for a in parent.attempts if a.n == sub.parent_attempt)
             known |= {c.name for c in (attempt.tests.tests if attempt.tests else [])}
             material |= {"prd_requirements": [r.model_dump() for r in prd.requirements],
                          "unit": unit.model_dump(), "test_files": tests}
+            if others:
+                material["other_units_not_under_review"] = [
+                    {"id": u.id, "module": u.module, "function": u.function,
+                     "criteria": [{"id": c.id, "text": c.text, "cites": c.cites} for c in u.criteria]} for u in others]
         return phase, PHASES[:PHASES.index(phase) + 1], material, known
 
     def weaken_criteria(self, t: Task, n: int, submission: dict) -> None:

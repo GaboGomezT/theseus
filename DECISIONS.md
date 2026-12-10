@@ -1390,3 +1390,17 @@ The architect's prompt also now matches D-060: a later unit may import an earlie
 3. The baseline for "did the user edit this file?" stays the first read plus Theseus's own writes, so an edit the user made after a delivery is still held back, not overwritten.
 
 **Rationale:** The owner: "even better than the reopened architect getting its previous accepted spec is have it read the code base before proposing a new solution. I believe the researcher agent should do that for it." It's a prompt rule, so reuse isn't guaranteed; removing leftovers on delivery stays available as a safety net if rehearsals still leave files behind. Cost: one research call per spec.
+
+## D-063: The auditor sees the other units; a phase can be sent back at most 3 times
+- **Date:** 2026-12-11
+- **Milestone:** M5 (from the warehouse rehearsal)
+- **Requirements:** A5, A7
+- **Status:** Accepted
+
+**Question:** In the rehearsal, the first delivery took 25 minutes instead of 4. The spec had two units: U1 the calculation, U2 the HTTP server, with the HTTP criteria. The auditor sweeping U1's tests got every PRD requirement but only U1's part of the spec, so it decided "nothing covers the HTTP layer" and blamed the spec. The architect resubmitted the same correct spec, and this repeated 22 times (3 more after the change request). Nothing stopped it, because the 3-failed-sweeps budget counts only sweeps of the phase being swept, and attempts before a reopen don't count.
+
+**Decision:**
+1. A sweep of one unit's tests also gets the other units (module, function, criteria and what they cite) as `other_units_not_under_review`, and the auditor's prompt says a requirement their criteria cover is covered.
+2. A sweep may send the same earlier phase back at most 3 times (`REOPENS_PER_PHASE`), counted since the last change request. The next one stops the run with the reason ("the auditor and the architect keep disagreeing") and a next action, instead of looping.
+
+**Rationale:** The owner approved both. The first removes this cause; the second bounds any other disagreement between the auditor and a phase, so a run always ends.

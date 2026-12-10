@@ -183,3 +183,13 @@ def test_a_reopen_is_logged_once_even_if_the_run_resumes_after_it(tmp_path):
     state = orch.resume()
     assert state.status == "completed", state.reason
     assert [r.by for r in state.tasks["T1"].reopens] == ["T2.A1"]
+
+
+def test_a_phase_sent_back_too_often_stops_the_run_instead_of_looping(tmp_path):  # D-063
+    blame = fail(phase="spec", ids=["C2"], problem="C2 can't be tested as written.", fix="Restate C2.")
+    suite_then_blame = UNITS[:2] + blame
+    script = ANALYST_WITH_RESEARCH + swept(spec()) + (suite_then_blame + swept(spec())) * 3 + suite_then_blame
+    state, _ = run(tmp_path, script)
+    assert state.status == "stopped"
+    assert "the auditor sent the spec (T2) back 4 times" in state.reason and "keep disagreeing" in state.reason
+    assert [r.by for r in state.tasks["T2"].reopens if r.blamed] == ["T3.A1", "T5.A1", "T7.A1"]  # the 4th wasn't sent
