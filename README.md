@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/theseus.png" alt="Theseus: three pixel-art mice working out a maze together" width="640"></p>
+<p align="center"><img src="assets/theseus-team.png" alt="Theseus: three pixel-art mice working out a maze together" width="640"></p>
 
 # Theseus
 
