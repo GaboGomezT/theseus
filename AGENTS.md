@@ -72,7 +72,7 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 
 ### M5 Cross-phase audit: tests pass but the result is wrong · A5, A7 · [E]
 - [x] The auditor flags the omission and names the earliest affected step (D-054)
-- [ ] Only that step and the work downstream of it re-run
+- [ ] Only that step and the work downstream of it re-run (shown by unit tests only, D-055)
 - Defend: "How does the auditor detect what tests can't, and how do you decide what to invalidate?"
 
 ### M6 One streaming entry point for everything · A2, A6 · [E]

@@ -1263,3 +1263,5 @@ Implementation details presented with the chunk:
 **Decision:** Remove that item from the checklist. Add a staged variant where the auditor blames an *earlier* phase, so a real run shows that phase and only the work after it re-running.
 
 **Rationale:** The owner: "we should remove that item completely… yes, I would say build that variant."
+
+*Amended (2026-12-10):* the variant would need a second fault forcing one sweep to miss, so the owner dropped it: "this whole case is just too forced… let's just move on." Re-running an earlier phase and only what follows it is shown by unit tests (`tests/unit/test_sweep.py`), not by a staged real run.
