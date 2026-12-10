@@ -23,7 +23,7 @@ Seven variants. Six exercise the M1/M2 plan with hand-written criteria:
                 audits that submission from the log, re-running nothing, and the run completes
                 (D-029, D-030).
 And one runs the full M3 flow, where the experts produce the criteria:
-- "full":       analyst → (auto-approved PRD gate) → architect → one test-writer + implementer pair
+- "end-to-end": analyst → (auto-approved PRD gate) → architect → one test-writer + implementer pair
                 per spec unit, each able to delegate research as a sub-task (D-037, D-051, D-052).
 """
 
@@ -49,7 +49,7 @@ GOAL = (
 # Copied into each expert's own folder when its task starts (D-016).
 INPUT_FILES = [HERE / "orders.json"]
 
-# M4 (D-053): the data dictionary that says what the legacy code "P" means. Only the "full" variant
+# M4 (D-053): the data dictionary that says what the legacy code "P" means. Only the "end-to-end" variant
 # gets it: a researcher has to find and quote it for the product to get "paid" right.
 SCHEMA = HERE / "orders_schema.md"
 
@@ -63,7 +63,7 @@ CRITERIA = [
 CONTRADICTION = Criterion(id="C5", text="An unknown status (one no order has) raises ValueError.")
 
 VARIANTS = {
-    "full": {
+    "end-to-end": {
         "flow": "m3",
         "input_files": INPUT_FILES + [SCHEMA],
         "faults": [],

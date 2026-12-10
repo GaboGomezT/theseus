@@ -1226,3 +1226,5 @@ Implementation details presented with the chunk:
 **Rationale:** The owner: "Yes, build M4."
 
 **Defense:** "A finding travels by ID: quote → requirement → criterion → test → code. If it got lost, V6/V5 name the broken link when coverage drops, the trace shows where the chain stops, and the scenario check fails because the query returns the wrong orders."
+
+*Note (2026-12-10): the owner renamed the `full` variant to `end-to-end` (D-052, D-053 refer to it by its old name).*

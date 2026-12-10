@@ -49,13 +49,13 @@ FULL = ANALYST_WITH_RESEARCH + submit(spec()) + UNITS
 
 def run(tmp_path, script, scenario=None):
     client = FakeClient(script)
-    scenario = scenario or Scenario.load(filter_orders, "full")
+    scenario = scenario or Scenario.load(filter_orders, "end-to-end")
     orch = Orchestrator(client, scenario, runs_root=tmp_path, run_id="r1", sleep=lambda s: None)
     return orch, orch.run(), client
 
 
 def resume(tmp_path, script):
-    orch = Orchestrator(FakeClient(script), Scenario.load(filter_orders, "full"), runs_root=tmp_path, run_id="r1",
+    orch = Orchestrator(FakeClient(script), Scenario.load(filter_orders, "end-to-end"), runs_root=tmp_path, run_id="r1",
                         sleep=lambda s: None)
     return orch.resume()
 
@@ -132,7 +132,7 @@ def test_only_researchers_and_unit_experts_get_files(tmp_path):  # D-052 (6)
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "legacy.py").write_text("def old(): ...\n")
-    run(tmp_path, FULL, replace(Scenario.load(filter_orders, "full"), repo=repo))
+    run(tmp_path, FULL, replace(Scenario.load(filter_orders, "end-to-end"), repo=repo))
     run_dir = tmp_path / "r1"
     assert (run_dir / "research" / "T1.R1" / "orders.json").exists()
     assert (run_dir / "research" / "T1.R1" / "legacy.py").exists()
@@ -224,7 +224,7 @@ def test_the_record_shows_who_asked_for_research_and_the_gate(tmp_path):
 def test_the_full_variants_query_passes_when_paid_includes_the_legacy_orders(tmp_path):
     from tests.scenarios.expectations import check
     _, state, _ = run(tmp_path, FULL)
-    assert check(state, filter_orders.VARIANTS["full"]["expected"], tmp_path / "r1") == []
+    assert check(state, filter_orders.VARIANTS["end-to-end"]["expected"], tmp_path / "r1") == []
 
 
 def test_the_query_names_the_missing_orders_when_the_finding_got_lost(tmp_path):
@@ -235,7 +235,7 @@ def test_the_query_names_the_missing_orders_when_the_finding_got_lost(tmp_path):
     script = ANALYST_WITH_RESEARCH + submit(spec()) + write_and_submit("test_orders.py", no_c2) \
         + write_and_submit("filter_orders.py", MISSES_C2, summary="done")
     _, state, _ = run(tmp_path, script)
-    assert check(state, filter_orders.VARIANTS["full"]["expected"], tmp_path / "r1") == [
+    assert check(state, filter_orders.VARIANTS["end-to-end"]["expected"], tmp_path / "r1") == [
         "query: filter_orders('paid') returned ids [1, 2, 10], missing [4, 9]"]
 
 

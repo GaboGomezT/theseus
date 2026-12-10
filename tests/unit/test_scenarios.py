@@ -54,7 +54,7 @@ def test_m2_variants_stage_one_failure_each_and_expect_it_to_fire():
 
 def test_only_the_full_variant_gets_the_data_dictionary():  # D-053
     from harness.orchestrator import Scenario
-    full = Scenario.load(filter_orders, "full")
+    full = Scenario.load(filter_orders, "end-to-end")
     assert [f.name for f in full.input_files] == ["orders.json", "orders_schema.md"]
     assert [f.name for f in Scenario.load(filter_orders, "retry").input_files] == ["orders.json"]
 
