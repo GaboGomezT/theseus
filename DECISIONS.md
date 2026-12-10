@@ -1265,3 +1265,23 @@ Implementation details presented with the chunk:
 **Rationale:** The owner: "we should remove that item completely… yes, I would say build that variant."
 
 *Amended (2026-12-10):* the variant would need a second fault forcing one sweep to miss, so the owner dropped it: "this whole case is just too forced… let's just move on." Re-running an earlier phase and only what follows it is shown by unit tests (`tests/unit/test_sweep.py`), not by a staged real run.
+
+## D-056: One streaming entry point: an orchestrator agent you chat with
+- **Date:** 2026-12-10
+- **Milestone:** M6
+- **Requirements:** A2, A6
+- **Status:** Accepted
+
+**Question:** How does the user submit a task, follow it, inspect it, ask questions, approve and request changes, all from one place? (Batched; the owner accepted every default and extended 5.)
+
+**Decisions:**
+1. **What you talk to:** an orchestrator *agent* (`main.py chat`): a model with tools wrapping the harness (start a run, status, show an artifact or the code, research, review, request a change, accept). Delegation, retries and audits stay in our code (D-001); the agent is the front desk.
+2. **Streaming:** its replies stream as they are written; while a run works in the background, its progress (tasks, research calls, sweep verdicts, acceptance) is printed as it happens, and the user can keep talking.
+3. **The PRD review gate:** the run pauses in a logged "awaiting review" state; the agent walks the user through the resolved questions (the grill session, D-047); the user confirms or corrects. Corrections send the PRD back to the analyst with the user's answers (the M5 reopen). No tool calls `input()`: the answer reaches the waiting run through the agent.
+4. **Change requests:** the agent decides which phase a change belongs to (PRD or spec), tells the user, and the harness reopens that phase with the request, rebuilding only what follows it.
+5. **Questions:** answered from the run's record (PRD, spec, task board, events, generated code), citing task and attempt IDs. The owner added: "the agent… should also have access to the research agent layer… so the user can ask questions in general about the problem or the code base while they are working." Its research calls run researcher sub-tasks like any expert's, logged in the session's own record.
+6. **Approvals:** the PRD gate and a final "accept the result". The implementer's `run_python` runs without approval (confined to its folder); per-command approval is M7.
+
+**Rationale:** The owner: "yes to all the defaults", plus the research layer for questions.
+
+**Defense:** "An approval request is a logged event; the run's thread waits on it, and the run reads 'awaiting review' in the record until the user answers through the agent. The agent never decides anything the harness decides: it calls tools, and the tools append events."
