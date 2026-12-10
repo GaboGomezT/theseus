@@ -80,6 +80,14 @@ class ResultWritten(EventBase):
     check: str = ""              # D-060: what the suites showed against the files the user now has
 
 
+class ProjectReread(EventBase):
+    """D-062: a change request re-read the project, so researchers see what is there now (an earlier
+    delivery included). The baseline for "did the user edit this file?" stays the first read's."""
+
+    type: Literal["project_reread"] = "project_reread"
+    files: list[str]             # what researchers and the rebuilt units can now read
+
+
 class RunResumed(EventBase):
     """`main.py resume` picked the run up again (D-029, D-033)."""
 
@@ -365,6 +373,7 @@ Event = Annotated[
     | ReviewDecided
     | ChangeRequested
     | TaskReopened
+    | ProjectReread
     | TaskSuperseded
     | TaskAccepted
     | TaskStopped

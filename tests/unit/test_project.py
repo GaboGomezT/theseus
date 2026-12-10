@@ -140,7 +140,7 @@ def test_a_project_session_needs_a_task_and_can_reopen_its_runs(tmp_path):
 def test_a_change_request_after_the_write_rebuilds_and_writes_again(tmp_path):  # D-058
     from tests.unit.test_m3_flow import PASS, SUITE, CORRECT, spec, swept, write_and_submit
     rebuilt = write_and_submit("test_orders.py", SUITE) + PASS + \
-        write_and_submit("filter_orders.py", CORRECT + "# sorted by id\n", summary="done")
+        edit_and_submit("filter_orders.py", CORRECT, CORRECT + "# sorted by id\n")  # D-062: it's there now
     root = project(tmp_path)
     s = Session(FakeClient([]), project=root, run_client=lambda: FakeClient(FULL + swept(spec()) + rebuilt),
                 out=lambda t: None, sleep=lambda x: None)
@@ -156,3 +156,33 @@ def test_a_change_request_after_the_write_rebuilds_and_writes_again(tmp_path):  
     assert [(w.by, w.files) for w in state.written] == [("auto", ["test_orders.py", "filter_orders.py"]),
                                                        ("auto", ["filter_orders.py"])]
     assert (root / "filter_orders.py").read_text().endswith("# sorted by id\n")
+
+
+def test_a_change_request_rereads_the_project_so_researchers_see_the_delivered_code(tmp_path):  # D-062
+    from tests.unit.test_m3_flow import PASS, SUITE, CORRECT, spec, swept, write_and_submit
+    rebuilt = write_and_submit("test_orders.py", SUITE) + PASS + \
+        edit_and_submit("filter_orders.py", "# the user's edit of the delivered code\n", CORRECT)
+    root = project(tmp_path)
+    s = Session(FakeClient([]), project=root, run_client=lambda: FakeClient(FULL + swept(spec()) + rebuilt),
+                out=lambda t: None, sleep=lambda x: None)
+    s.answers.put(("approved", "ok"))
+    s.turn_from_user = True
+    s.call("start_run", {"task": "Filter the orders."})
+    s.thread.join(timeout=10)
+    assert "filter_orders.py" not in s.orch.research_sources()  # read when the run started, before delivery
+    (root / "filter_orders.py").write_text("# the user's edit of the delivered code\n")
+    s.turn_from_user, s.last_user_text = True, "Sort them by id."
+    s.call("request_change", {"phase": "spec", "change": "sort by id"})
+    s.thread.join(timeout=10)
+    assert "filter_orders.py" in s.orch.research_sources() and "test_orders.py" in s.orch.research_sources()
+    [reread] = [e for e in s.orch.log.read() if isinstance(e, ev.ProjectReread)]
+    assert "filter_orders.py" in reread.files
+    # the user's edit since the delivery is still theirs: held back, not overwritten
+    assert (root / "filter_orders.py").read_text() == "# the user's edit of the delivered code\n"
+    assert s.orch.state().written[-1].held_back == ["filter_orders.py"]
+
+
+def edit_and_submit(path, old, new):
+    """A rebuilt implementer's attempt: the delivered file is in its folder now (D-062), so it edits it."""
+    return [reply(tool_use("edit_file", {"path": path, "old_str": old, "new_str": new})),
+            reply(tool_use("submit", {"files": [path], "summary": "done"}))]

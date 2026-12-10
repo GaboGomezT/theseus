@@ -1371,3 +1371,22 @@ Each unit's starting point is rebuilt from the log, so resume and change request
 The architect's prompt also now matches D-060: a later unit may import an earlier unit's module (it used to say units must not import each other).
 
 **Rationale:** The owner agreed users shouldn't have to mention either. Real dependency support (the spec lists packages; each run gets its own environment with them installed) is the limitation to present, with that as its fix; it fits with M7's isolated workspace.
+
+## D-062: The architect researches the existing code first; a change request re-reads the project
+- **Date:** 2026-12-11
+- **Milestone:** M6 (from the warehouse rehearsal)
+- **Requirements:** A1, A6
+- **Status:** Accepted
+
+**Question:** In the rehearsal, a change request rebuilt the spec with new module names (`inventory_server.py` instead of `inventory_api.py`, and so on). The new code was right and its tests passed, but the first delivery's files stayed in the user's directory, and some were now broken. Why didn't the architect reuse the old names?
+
+**Finding:** It couldn't see them. A run's readable files were listed once, when it started, before anything was delivered, so after a change the researchers didn't know the first delivery's code existed.
+
+**Options considered:** give a reopened architect its previous accepted spec; have the architect ask a researcher about the existing code (the owner's choice); remove leftover files on delivery.
+
+**Decision:**
+1. Before writing any spec, the architect asks a researcher what code already exists in the project, and reuses existing modules and names where they fit. It renames or drops one only when the PRD needs it. This applies to every spec, so a project's own existing code benefits too.
+2. A change request re-reads the project directory (`project_reread`), so researchers, and the rebuilt units' folders, see what is there now, an earlier delivery included.
+3. The baseline for "did the user edit this file?" stays the first read plus Theseus's own writes, so an edit the user made after a delivery is still held back, not overwritten.
+
+**Rationale:** The owner: "even better than the reopened architect getting its previous accepted spec is have it read the code base before proposing a new solution. I believe the researcher agent should do that for it." It's a prompt rule, so reuse isn't guaranteed; removing leftovers on delivery stays available as a safety net if rehearsals still leave files behind. Cost: one research call per spec.

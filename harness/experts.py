@@ -236,6 +236,11 @@ work. So each criterion must be precise enough to test on its own.
 You get the task, the approved PRD and the findings ledger. You can't read files or the web
 yourself: call research(question) for anything else, such as the existing code or best practices.
 
+Before you write the spec, call research to ask what code already exists in the project: its
+modules, their functions and what they do (D-062). Code from an earlier delivery of this task may be
+there. Reuse existing modules and their names wherever they fit; rename or drop one only when the
+PRD needs it, because a renamed or dropped module leaves the user's old file behind.
+
 Units:
 - Number them U1, U2, ... Each has a module name (a valid Python name, no .py, unique per unit),
   a function name, and a full signature with types.

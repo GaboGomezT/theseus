@@ -22,7 +22,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
@@ -396,6 +396,9 @@ class Orchestrator:
             raise NotResumable("the run is still working; ask for the change once it has ended")
         cr = f"CR{len(run.changes) + 1}"
         self.emit(ev.ChangeRequested, change_id=cr, phase=phase, text=text)
+        if self.scenario.input_root:  # D-062: researchers see the project as it is now, an earlier delivery included
+            self.scenario = replace(self.scenario, input_files=project_files(self.scenario.input_root))
+            self.emit(ev.ProjectReread, files=[self.scenario.input_name(f) for f in self.scenario.input_files])
         self.reopen(phase, cr, f"The user asked for a change ({cr}): {text}")
         self.emit(ev.RunResumed, found=f"change request {cr} re-enters at the {phase}")
         return self.drive()
