@@ -394,6 +394,9 @@ criterion it checks). You review one phase's hand-in against what it builds on:
 - Tests: does each test really check its criterion, with inputs that would fail a wrong
   implementation?
 
+If what you review lists user_decisions, they are the user's own later decisions: they override the
+task's text where the two differ, so following them is right, not a fault.
+
 Fail only on a problem that would make the product wrong, or make a later phase build on something
 false. Don't fail on wording, style, extra detail, or a finding's summary that overreaches where
 nothing relies on the overreach. If unsure, pass and say why in the summary.

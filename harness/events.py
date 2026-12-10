@@ -9,6 +9,8 @@ It also rebuilds the current state of a run from its events (replay).
 """
 
 import os
+import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -91,16 +93,38 @@ class TaskCreated(EventBase):
     folder: str | None = None    # D-054: where it works, when not the default (a rebuilt unit, e.g. "U1.2/tests")
 
 
+class ReviewRequested(EventBase):
+    """D-056: the run waits for the user to review a hand-in. It stays waiting until a review_decided
+    for the same task and attempt; nothing else in the run moves meanwhile."""
+
+    type: Literal["review_requested"] = "review_requested"
+    task_id: str
+    attempt: int
+    gate: str                    # e.g. "prd"
+    to_confirm: list[str] = []   # the resolved questions the user is asked to confirm or correct
+
+
 class ReviewDecided(EventBase):
-    """A review gate's decision (D-043, D-047). Until M6 the PRD gate approves automatically."""
+    """A review gate's decision (D-043, D-047). With no one to ask (`main.py run`), the PRD gate
+    approves automatically; in a chat session (D-056) the user decides."""
 
     type: Literal["review_decided"] = "review_decided"
     task_id: str                 # the task whose hand-in was reviewed, e.g. the analyst's
     gate: str                    # e.g. "prd"
-    decision: Literal["approved"]
-    by: str                      # "auto" until M6; then the user
-    reason: str
+    decision: Literal["approved", "changes_requested"]
+    by: str                      # "auto", or "user"
+    reason: str                  # the user's own words, when by the user
     to_confirm: list[str] = []   # the open questions and assumptions the reviewer is asked to confirm
+    attempt: int | None = None   # the attempt reviewed
+
+
+class ChangeRequested(EventBase):
+    """D-056: the user asked for a change after the run; it re-enters the flow at `phase`."""
+
+    type: Literal["change_requested"] = "change_requested"
+    change_id: str               # CR1, CR2, ...
+    phase: Literal["prd", "spec"]
+    text: str                    # the user's request
 
 
 class TaskReopened(EventBase):
@@ -314,7 +338,9 @@ Event = Annotated[
     | RunResumed
     | HarnessError
     | TaskCreated
+    | ReviewRequested
     | ReviewDecided
+    | ChangeRequested
     | TaskReopened
     | TaskSuperseded
     | TaskAccepted
@@ -352,9 +378,11 @@ class EventLog:
     The only way to write is append(); nothing here edits or deletes a line.
     """
 
-    def __init__(self, run_dir: Path, run_id: str):
+    def __init__(self, run_dir: Path, run_id: str, listener: "Callable[[Event], None] | None" = None):
         self.run_id = run_id
         self.path = run_dir / "events.jsonl"
+        self.listener = listener  # D-056: told of every event once it is on disk (the chat's progress lines)
+        self._lock = threading.Lock()  # D-056: the chat reads while the run's thread writes
         run_dir.mkdir(parents=True, exist_ok=True)
         # Continue numbering if the file already exists (e.g. resuming a run after a crash, D-029).
         self._next_seq = len(self.path.read_text().splitlines()) + 1 if self.path.exists() else 1
@@ -364,19 +392,24 @@ class EventLog:
         if event.run_id != self.run_id:
             raise ValueError(f"event for run {event.run_id!r} appended to log of run {self.run_id!r}")
 
-        numbered = event.model_copy(update={"seq": self._next_seq})
-        with self.path.open("a") as f:
-            f.write(numbered.model_dump_json() + "\n")
-            f.flush()
-            os.fsync(f.fileno())  # don't return until the OS has written it: a crash can't lose an appended event
-        self._next_seq += 1
+        with self._lock:
+            numbered = event.model_copy(update={"seq": self._next_seq})
+            with self.path.open("a") as f:
+                f.write(numbered.model_dump_json() + "\n")
+                f.flush()
+                os.fsync(f.fileno())  # don't return until the OS has written it: a crash can't lose an appended event
+            self._next_seq += 1
+        if self.listener:
+            self.listener(numbered)
         return numbered
 
     def read(self) -> list[Event]:
         """Every event in the log, in the order it was written."""
-        if not self.path.exists():
-            return []
-        return [parse_event(line) for line in self.path.read_text().splitlines() if line.strip()]
+        with self._lock:
+            if not self.path.exists():
+                return []
+            text = self.path.read_text()
+        return [parse_event(line) for line in text.splitlines() if line.strip()]
 
 
 # ---------- Replay: events → current state ----------
@@ -474,6 +507,8 @@ class RunState(BaseModel):
     harness_errors: list[HarnessError] = []
     resumes: list[RunResumed] = []
     reviews: list[ReviewDecided] = []
+    awaiting_review: ReviewRequested | None = None  # D-056: set while the run waits for the user
+    changes: list[ChangeRequested] = []
     tasks: dict[str, TaskState] = {}        # insertion order = creation order
 
 
@@ -535,9 +570,17 @@ def replay(events: list[Event]) -> RunState:
             case TaskSuperseded():
                 t = task(e.task_id)
                 t.status, t.final_reason = "superseded", e.reason
+            case ReviewRequested():
+                task(e.task_id)
+                run.awaiting_review = e
             case ReviewDecided():
                 task(e.task_id)
                 run.reviews.append(e)
+                w = run.awaiting_review
+                if w and w.task_id == e.task_id and w.attempt == e.attempt:
+                    run.awaiting_review = None
+            case ChangeRequested():
+                run.changes.append(e)
             case AttemptStarted():
                 t = task(e.task_id)
                 t.status = "running"

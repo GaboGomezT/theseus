@@ -163,6 +163,8 @@ class Orchestrator:
         run_id: str | None = None,
         sleep: Callable[[float], None] = time.sleep,  # waits between API retries; tests pass a recorder
         crash: Callable[[], None] | None = None,      # D-030: how the crash fault kills the run; tests raise
+        reviewer: Callable[[ev.ReviewRequested], tuple[str, str]] | None = None,  # D-056: (decision, user's words)
+        on_event: Callable[[ev.Event], None] | None = None,  # D-056: progress for the chat
     ):
         self.client = client
         self.sleep = sleep
@@ -171,7 +173,8 @@ class Orchestrator:
         self.limits = limits
         self.run_id = run_id or f"run-{datetime.now(UTC):%Y%m%d-%H%M%S}-{scenario.name}-{scenario.variant}"
         self.run_dir = runs_root / self.run_id
-        self.log = ev.EventLog(self.run_dir, self.run_id)
+        self.log = ev.EventLog(self.run_dir, self.run_id, listener=on_event)
+        self.reviewer = reviewer
         if scenario.flow == "m3":
             self.tasks = [
                 Task("T1", ANALYST, folder="analyst", depends_on=[], goal=scenario.goal),
@@ -319,12 +322,10 @@ class Orchestrator:
         run = self.state()
         if t.expert is ANALYST:
             prd = self.hand_in(ANALYST, Prd)
-            reviewed = sum(r.task_id == t.task_id for r in run.reviews)
-            if reviewed <= len(run.tasks[t.task_id].reopens):  # D-043, D-047: auto until M6; again if revised
-                self.emit(ev.ReviewDecided, task_id=t.task_id, gate="prd", decision="approved", by="auto",
-                          reason=AUTO_REVIEW, to_confirm=[
-                              f"{q.id}: {q.text} → resolved: {q.resolution}" for q in prd.open_questions])
-            (self.run_dir / "prd.md").write_text(render_prd(prd, AUTO_REVIEW))
+            (self.run_dir / "prd.md").write_text(render_prd(prd, AUTO_REVIEW if self.reviewer is None else None))
+            self.review_prd(t, prd)
+            if self.state().tasks[t.task_id].status != "accepted":
+                return  # sent back by the user: the drive loop goes back to it
         elif t.expert is ARCHITECT:
             spec = self.hand_in(ARCHITECT, Spec)
             (self.run_dir / "spec.md").write_text(render_spec(spec))
@@ -339,6 +340,52 @@ class Orchestrator:
                         self.create(pair)
                         self.tasks.append(pair)
         self.write_views()
+
+    def review_prd(self, t: Task, prd: Prd) -> None:
+        """The PRD gate (D-043, D-047, D-056), once per accepted attempt. In a chat session the run waits
+        here for the user; with no one to ask it approves automatically, unless a review was already
+        requested from a person, which only a person can answer."""
+        run = self.state()
+        n = self.accepted_attempt(run.tasks[t.task_id]).n
+        if any(r.task_id == t.task_id and r.attempt == n for r in run.reviews):
+            return
+        to_confirm = [f"{q.id}: {q.text} → resolved: {q.resolution}" for q in prd.open_questions]
+        pending = run.awaiting_review if run.awaiting_review and run.awaiting_review.attempt == n else None
+        if self.reviewer is None:
+            if pending:
+                raise RunHalted("interrupted", f"awaiting the user's review of the PRD ({t.task_id} attempt {n})",
+                                f"Review it in a chat session: uv run --env-file .env main.py chat --run {self.run_dir}")
+            self.emit(ev.ReviewDecided, task_id=t.task_id, attempt=n, gate="prd", decision="approved", by="auto",
+                      reason=AUTO_REVIEW, to_confirm=to_confirm)
+            return
+        if pending is None:
+            pending = self.emit(ev.ReviewRequested, task_id=t.task_id, attempt=n, gate="prd", to_confirm=to_confirm)
+        decision, words = self.reviewer(pending)
+        self.emit(ev.ReviewDecided, task_id=t.task_id, attempt=n, gate="prd", decision=decision, by="user",
+                  reason=words, to_confirm=to_confirm)
+        if decision == "changes_requested":
+            self.reopen("prd", f"review of {t.task_id} attempt {n}",
+                        f"At the PRD review, the user asked for changes: {words}")
+
+    def user_decisions(self) -> list[str]:
+        """D-056: what the user decided at reviews and in change requests. Every brief and sweep gets them,
+        and they override the task's text where they differ."""
+        run = self.state()
+        said = [f"At the PRD review ({r.task_id} attempt {r.attempt}): {r.reason}" for r in run.reviews
+                if r.by == "user" and r.decision == "changes_requested"]
+        return said + [f"Change request {c.change_id} ({c.phase}): {c.text}" for c in run.changes]
+
+    def change(self, phase: str, text: str) -> ev.RunState:
+        """D-056: the user's change request re-enters the flow at its phase; only that phase and the work
+        after it run again (the M5 reopen). For a run that is not running."""
+        run = self.state()
+        if run.status == "running":
+            raise NotResumable("the run is still working; ask for the change once it has ended")
+        cr = f"CR{len(run.changes) + 1}"
+        self.emit(ev.ChangeRequested, change_id=cr, phase=phase, text=text)
+        self.reopen(phase, cr, f"The user asked for a change ({cr}): {text}")
+        self.emit(ev.RunResumed, found=f"change request {cr} re-enters at the {phase}")
+        return self.drive()
 
     def write_views(self) -> None:
         """The task board (D-052 (2): planning is delegation) and the findings ledger, for people."""
@@ -429,6 +476,16 @@ class Orchestrator:
         ts = self.state().tasks[t.task_id]
         if not attempts and ts.reopens and ts.reopens[-1].blamed:  # D-054: sent back by the auditor
             feedback, previous = ts.reopens[-1].reason, self.accepted_attempt(ts).submission
+        decided = self.user_decisions()
+        if decided and t.expert in (ANALYST, ARCHITECT):  # D-056
+            return self.brief_for_role(t, feedback, previous, criteria) + (
+                "\n\nDecisions by the user (they override the task where they differ):\n"
+                + "\n".join(f"- {d}" for d in decided))
+        return self.brief_for_role(t, feedback, previous, criteria)
+
+    def brief_for_role(self, t: Task, feedback: str | None, previous: dict | None,
+                       criteria: list[ev.Criterion]) -> str:
+        s = self.scenario
         if t.expert is AUDITOR:
             phase, phases, material, _ = self.sweep_material(t)
             return AUDITOR.build_brief(phase, phases, material, feedback, previous)
@@ -725,20 +782,25 @@ class Orchestrator:
         if any(r.by == sweep.task_id for ts in run.tasks.values() for r in ts.reopens):
             return True  # already reopened (e.g. before a crash)
         problems = "\n".join(f"- [{', '.join(p.ids)}] ({p.phase}) {p.problem} Fix: {p.fix}" for p in v.problems)
-        found = f"The auditor ({sweep.task_id}), sweeping {t.task_id} attempt {n}, found:\n{problems}"
+        self.reopen(earliest, sweep.task_id, f"The auditor ({sweep.task_id}), sweeping {t.task_id} attempt {n}, "
+                                             f"found:\n{problems}")
+        return True
+
+    def reopen(self, phase: str, by: str, found: str) -> None:
+        """D-054 (4), D-056: send `phase` back, reopen the phases after it to rebuild on it, and supersede
+        the unit tasks built on them. Upstream accepted work is kept."""
+        run = self.state()
         phases = [x for x in self.tasks if x.parent is None and x.unit is None]  # T1 analyst, T2 architect
-        first = next(i for i, x in enumerate(phases) if SWEPT[x.expert.role] == earliest)
+        first = next(i for i, x in enumerate(phases) if SWEPT[x.expert.role] == phase)
         for i, x in enumerate(phases[first:]):
             last = run.tasks[x.task_id].attempts[-1].n if run.tasks[x.task_id].attempts else 0
-            reason = (f"{found}\nYour {earliest} is sent back: fix what is named, keep what was right." if i == 0
-                      else f"The {earliest} you build on was revised. {found}")
-            self.emit(ev.TaskReopened, task_id=x.task_id, by=sweep.task_id, reason=reason, blamed=i == 0,
-                      after_attempt=last)
+            reason = (f"{found}\nYour {phase} is sent back: fix what is named, keep what was right." if i == 0
+                      else f"The {phase} you build on was revised. {found}")
+            self.emit(ev.TaskReopened, task_id=x.task_id, by=by, reason=reason, blamed=i == 0, after_attempt=last)
         for ts in run.tasks.values():
             if ts.unit and ts.status != "superseded":
-                self.emit(ev.TaskSuperseded, task_id=ts.task_id, by=sweep.task_id,
-                          reason=f"built on the {earliest} that {sweep.task_id} sent back; rebuilt from the new spec")
-        return True
+                self.emit(ev.TaskSuperseded, task_id=ts.task_id, by=by,
+                          reason=f"built on the {phase} that {by} sent back; rebuilt from the new spec")
 
     def sweep_material(self, sub: Task) -> tuple[str, list[str], dict, set[str]]:
         """What the auditor reviews for the hand-in it sweeps: (phase, phases it may blame, material, known IDs)."""
@@ -752,6 +814,8 @@ class Orchestrator:
         known = {x.id for x in prd.in_scope + prd.out_of_scope + prd.requirements + prd.open_questions}
         known |= {f["id"] for f in findings}
         material: dict = {"task": self.scenario.goal}
+        if self.user_decisions():  # D-056: they override the task's text
+            material["user_decisions"] = self.user_decisions()
         if phase == "prd":
             material |= {"prd": submission, "findings_it_cites": findings}
         elif phase == "spec":
