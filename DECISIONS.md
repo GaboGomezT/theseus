@@ -1251,3 +1251,15 @@ Implementation details presented with the chunk:
 **Consequences:** One `audit_completed` per attempt, written after the sweep. A sweep is a sub-task like research, so it has its own log trail, its verdict is checked by rule V9, and a crash mid-sweep is finished on resume. Reopen and supersede are logged events (`task_reopened`, `task_superseded`); attempts before a reopen no longer count, and a revised PRD goes through the review gate again. The staged variant exercises the same-phase path; the upstream paths (spec sweep → PRD, tests sweep → spec) are shown by unit tests.
 
 **Defense:** "Rules check that every link exists; the auditor checks that each link is true. It reviews every phase before the next one spends tokens on it, and when it finds the fault upstream, only that phase and what was built on it run again."
+
+## D-055: Drop the "every spec-derived test passes" M5 item; stage a re-run of an earlier phase
+- **Date:** 2026-12-10
+- **Milestone:** M5
+- **Requirements:** A5, A7
+- **Status:** Accepted
+
+**Question:** With a sweep after every phase (D-054), a dropped requirement is caught at the spec, before any test exists, so the M5 item "every spec-derived test passes" can't happen. And the staged run only re-runs the phase at fault, so "only that step and downstream re-run" isn't shown live.
+
+**Decision:** Remove that item from the checklist. Add a staged variant where the auditor blames an *earlier* phase, so a real run shows that phase and only the work after it re-running.
+
+**Rationale:** The owner: "we should remove that item completely… yes, I would say build that variant."

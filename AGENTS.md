@@ -71,7 +71,6 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 - Defend: "How does a finding travel to the implementer, and how would you notice if it got lost?"
 
 ### M5 Cross-phase audit: tests pass but the result is wrong · A5, A7 · [E]
-- [ ] Scenario: the PRD requires date filtering, the spec drops it, and every spec-derived test passes
 - [x] The auditor flags the omission and names the earliest affected step (D-054)
 - [ ] Only that step and the work downstream of it re-run
 - Defend: "How does the auditor detect what tests can't, and how do you decide what to invalidate?"
