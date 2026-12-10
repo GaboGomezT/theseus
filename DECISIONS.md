@@ -1355,3 +1355,19 @@ Implementation details presented with the chunk:
 Each unit's starting point is rebuilt from the log, so resume and change requests (which supersede units and rebuild them) start from the right files.
 
 **Rationale:** The owner: "every time a unit is finished, write the files it created, and then the second unit rereads the directory and starts from there. That way, unit 2 would see that there's already a conversion.py, and it would build on top of that instead of creating its own." It prevents the clash instead of detecting it afterwards, and the repair is the retry loop every task already has. The statement it lets the owner defend: "When Theseus reports successful delivery, the accepted suites have passed against the files the user receives." Cost: units run one after another (they already did), which rules out building units in parallel.
+
+## D-061: Only the standard library; anything that is run starts with `python <module>.py`
+- **Date:** 2026-12-11
+- **Milestone:** M6 (from the warehouse rehearsal)
+- **Requirements:** A1, A6
+- **Status:** Accepted
+
+**Question:** In the rehearsal, the delivered API passed every audit but couldn't be started: nothing asked for an entry point, so the spec's interface was a `make_server()` function. And the demo prompt had to say "standard library only", because audits run in Theseus's own environment, where no framework is installed. Should users have to know either?
+
+**Decision:** Two rules in the prompts, so no user has to say them:
+1. The analyst, architect and implementer are told only the standard library and pytest are installed. The PRD states it as a constraint, so the user sees it at the review.
+2. If the product is something people run (a server, a command-line tool), the PRD makes it a requirement that `python <module>.py` starts it, and the architect gives that unit a criterion for it, so the audit checks it.
+
+The architect's prompt also now matches D-060: a later unit may import an earlier unit's module (it used to say units must not import each other).
+
+**Rationale:** The owner agreed users shouldn't have to mention either. Real dependency support (the spec lists packages; each run gets its own environment with them installed) is the limitation to present, with that as its fix; it fits with M7's isolated workspace.

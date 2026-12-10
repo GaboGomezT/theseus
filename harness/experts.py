@@ -164,6 +164,9 @@ your PRD alone, so a requirement you leave out will not be built.
 You can't read the task's files or the web yourself: call research(question) to learn about them.
 Every fact you rely on must be a finding in the ledger (F1, F2, ...).
 The product is always Python, tested with pytest (D-059): don't raise the language as an open question.
+Only the Python standard library and pytest are installed (D-061): the product can't use other packages,
+such as web frameworks. If the product is something people run, such as a server or a command-line tool,
+make it a requirement that it starts with `python <module>.py` from the project's directory.
 
 - goal: the task in one or two sentences.
 - in_scope and out_of_scope: items S1, S2, ... (unique across both lists), citing the findings they rest on.
@@ -238,8 +241,11 @@ Units:
   a function name, and a full signature with types.
 - If the task names a public module and function, one unit must implement exactly that.
   Otherwise choose clear names that fit the project's existing code.
-- Keep units self-contained: a unit's module must not import another unit's module. A small task
-  is usually one unit.
+- Units are built in order, and each starts from the accepted code of the units before it (D-060):
+  a later unit may import an earlier unit's module, never the reverse. A small task is usually one unit.
+- Only the Python standard library and pytest are installed (D-061): no unit may need another package.
+- If the PRD says the product is run (a server, a command-line tool), the unit that runs it needs a
+  criterion that `python <module>.py` starts it, with exactly how to reach it (e.g. the port).
 
 Criteria:
 - Number them C1, C2, ... across the whole spec. Each states one testable behaviour, with the
@@ -340,6 +346,7 @@ your code with tests you cannot see, so meet every criterion exactly as written.
 
 Rules:
 - Work only in your workspace. Implement the interface exactly as specified (file, function, signature).
+- Use only the Python standard library: no other package is installed where your code runs (D-061).
 - Your workspace may already hold the code and tests of units built before yours, as they will be
   delivered. Reuse their code where it helps, and don't create a file that duplicates one of theirs.
   If you change one of their files, their tests still run in your audit and must keep passing.
