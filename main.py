@@ -94,6 +94,19 @@ def cmd_show(args) -> int:
     return 0
 
 
+def cmd_chat(args) -> int:
+    """D-056: the single streaming entry point, an orchestrator agent you chat with."""
+    from harness.session import Session
+    module = importlib.import_module(f"tests.scenarios.{args.scenario}.scenario")
+    session = Session(anthropic.Anthropic(), module, runs_root=Path(args.runs))
+    print("Orchestrator agent. Describe a task, ask a question, or type exit.")
+    if args.run:
+        print(session.attach(Path(args.run)))
+    print("> ", end="", flush=True)
+    session.serve(sys.stdin)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="main.py", description="Research Agent Teams harness (M1)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -109,6 +122,12 @@ def main() -> int:
     resume.add_argument("run_dir", help="e.g. runs/run-20261208-153000-filter_orders-crash")
     resume.add_argument("--steps", action="store_true", help="list every model turn and tool call")
     resume.set_defaults(func=cmd_resume)
+
+    chat = sub.add_parser("chat", help="talk to the orchestrator agent: run, follow, ask, review, change (M6)")
+    chat.add_argument("--scenario", default="filter_orders", help="the scenario whose inputs runs use")
+    chat.add_argument("--run", help="open an existing run, e.g. one waiting for a review")
+    chat.add_argument("--runs", default="runs", help="where run folders are created (default: runs)")
+    chat.set_defaults(func=cmd_chat)
 
     show = sub.add_parser("show", help="print the readable record of a finished run")
     show.add_argument("run_dir", help="e.g. runs/run-20261208-153000-filter_orders-retry")

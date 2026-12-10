@@ -66,6 +66,10 @@ class FakeClient:
         self.options.append(kwargs)
         return self
 
+    def stream(self, **kwargs):
+        """client.messages.stream(...): the next scripted reply, its text streamed in two pieces (D-056)."""
+        return FakeStream(self.create(**kwargs))
+
     def create(self, **kwargs):
         # Snapshot: the loop keeps appending to the same conversation list after this call.
         self.requests.append({**kwargs, "messages": list(kwargs["messages"])})
@@ -73,3 +77,24 @@ class FakeClient:
         if isinstance(item, BaseException):
             raise item
         return item
+
+
+class FakeStream:
+    def __init__(self, message):
+        self.message = message
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    @property
+    def text_stream(self):
+        for b in self.message.content:
+            if b.type == "text":
+                half = len(b.text) // 2
+                yield from (b.text[:half], b.text[half:])
+
+    def get_final_message(self):
+        return self.message
