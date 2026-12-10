@@ -8,7 +8,7 @@ every action is a tool, and every tool that changes a run appends events through
 Threads: the run works in a background thread; the chat stays responsive. The run's thread is the
 only writer of the run's log. When the run waits for a review, it blocks on a queue that only the
 `review` tool fills, and that tool only works in a turn the user started (no tool calls input()).
-Progress lines are printed as events arrive, but held while a reply is streaming.
+What the user sees goes through a view (harness/ui.py, D-058): plain text, or the terminal UI.
 """
 
 import json
@@ -28,6 +28,7 @@ from harness.artifacts import ResearchAnswer, findings_of
 from harness.experts import RESEARCH_CALLS_PER_ATTEMPT, RESEARCHER
 from harness.orchestrator import NotResumable, Orchestrator, RunHalted, Scenario, Task
 from harness.project import render_plan, result_plan, write_result
+from harness.ui import PlainView, RichView, progress_line  # noqa: F401 (progress_line: re-exported)
 from harness.project import runs_root as runs_root_of
 from harness.report import render_board, render_run, render_trail
 
@@ -44,8 +45,8 @@ decides delegation, retries, audits and re-runs; you don't. You act only through
 
 What you do:
 - Start a run when the user describes a task (start_run). The team works on the directory the user
-  started you in (or, in development, on a scenario), always on copies: nothing in the user's
-  directory changes until they accept the result.
+  started you in (or, in development, on a scenario), always on copies: the user's directory changes
+  only when the run completes and its result is written.
 - Report progress briefly when asked or when the harness tells you something happened. Progress
   lines are printed to the user directly; don't repeat them all.
 - Show what was built (show) and answer questions from the run's record, citing task and attempt
@@ -104,7 +105,8 @@ class Session:
     def __init__(self, client: anthropic.Anthropic, scenario_module: ModuleType | None = None,
                  runs_root: Path | None = None, run_client: Callable[[], anthropic.Anthropic] | None = None,
                  out: Callable[[str], None] | None = None, variant: str = "end-to-end",
-                 sleep: Callable[[float], None] | None = None, project: Path | None = None):
+                 sleep: Callable[[float], None] | None = None, project: Path | None = None,
+                 view: "PlainView | RichView | None" = None):
         """Either a project directory (D-057: the user's own, clean slate) or a scenario module (development)."""
         assert (project is None) != (scenario_module is None), "a session works on a project or a scenario"
         self.client = client
@@ -113,13 +115,12 @@ class Session:
         self.variant = variant
         self.runs_root = runs_root or (runs_root_of(self.project) if self.project else Path("runs"))
         self.run_client = run_client or (lambda: client)
-        self.write = out or (lambda text: print(text, end="", flush=True))
+        self.view = view or PlainView(out or (lambda text: print(text, end="", flush=True)))
         self.sleep = sleep
         self.messages: list[dict] = []
         self.inbox: queue.Queue = queue.Queue()      # ("user", text) | ("notice", text) | ("eof", None)
         self.answers: queue.Queue = queue.Queue()    # review decisions for the waiting run
-        self.progress: queue.Queue = queue.Queue()   # lines from the run's thread
-        self.out_lock = threading.Lock()             # held while a reply streams: progress waits
+        self.progress: queue.Queue = queue.Queue()   # events from the run's thread, for the view
         self.orch: Orchestrator | None = None
         self.thread: threading.Thread | None = None
         self.questions: Orchestrator | None = None   # the session's own record of research questions
@@ -130,22 +131,19 @@ class Session:
     # ---------- Output ----------
 
     def say(self, text: str) -> None:
-        with self.out_lock:
-            self.write(text)
+        self.view.note(text)
 
     def print_progress(self) -> None:
-        """Runs in its own thread: prints progress lines, never in the middle of a streaming reply."""
+        """Runs in its own thread: hands the run's events to the view, in order."""
         while True:
-            line = self.progress.get()
-            if line is None:
+            e = self.progress.get()
+            if e is None:
                 return
-            self.say(f"  · {line}\n")
+            self.view.event(e)
 
     def on_event(self, e: ev.Event) -> None:
         """Called by the run's thread for every event (D-056). Progress for the user; notices for the agent."""
-        line = progress_line(e)
-        if line:
-            self.progress.put(line)
+        self.progress.put(e)
         if isinstance(e, ev.ReviewRequested):
             self.inbox.put(("notice", review_notice(e)))
         elif isinstance(e, ev.RunEnded) and not (self.project and e.status == "completed"):
@@ -366,30 +364,36 @@ class Session:
         start = len(self.messages)
         self.messages.append({"role": "user", "content": text if from_user else f"[harness] {text}"})
         try:
+            self.view.thinking(True)
             for _ in range(MAX_TOOL_ROUNDS):
-                with self.out_lock:
+                self.view.reply_begin()
+                try:
                     with self.client.messages.stream(model=MODEL, max_tokens=4096, system=SYSTEM_PROMPT,
                                                      tools=TOOLS, messages=self.messages) as stream:
                         for chunk in stream.text_stream:
-                            self.write(chunk)
+                            self.view.reply_chunk(chunk)
                         message = stream.get_final_message()
-                    self.write("\n")
+                finally:
+                    self.view.reply_end()
                 self.messages.append({"role": "assistant", "content": message.content})
                 calls = [b for b in message.content if b.type == "tool_use"]
                 if message.stop_reason != "tool_use" or not calls:
-                    return
+                    break
                 results = []
                 for b in calls:
                     result, is_error = self.call(b.name, b.input)
                     results.append({"type": "tool_result", "tool_use_id": b.id, "content": result, "is_error": is_error})
                 self.messages.append({"role": "user", "content": results})
-            self.say("(stopping here: too many tool calls for one message)\n")
+            else:
+                self.say("(stopping here: too many tool calls for one message)\n")
         except anthropic.AnthropicError as e:  # the session and the run survive a failed chat turn
             del self.messages[start:]
             if isinstance(e, anthropic.CredentialsError | anthropic.AuthenticationError):
                 self.say("\n(no working Anthropic credentials: set ANTHROPIC_API_KEY, then start again)\n")
             else:
                 self.say(f"\n(the model call failed: {type(e).__name__}; say that again in a moment)\n")
+        finally:
+            self.view.thinking(False)
 
     def serve(self, lines: Iterable[str], prompt: str = "> ") -> None:
         """Read the user's lines in a thread; answer them and the harness's notices in order. The session
@@ -433,28 +437,3 @@ def review_notice(e: ev.ReviewRequested) -> str:
     return (f"The run is waiting for the user's review of the PRD ({e.task_id} attempt {e.attempt}). "
             f"Resolved questions to confirm or correct:\n{items}")
 
-
-def progress_line(e: ev.Event) -> str | None:
-    """One line of progress for the user, or None for events too small to show."""
-    match e:
-        case ev.AttemptStarted():
-            return f"{e.task_id} attempt {e.attempt}: {e.expert} started"
-        case ev.AuditCompleted():
-            return f"{e.task_id} attempt {e.attempt}: audit {e.verdict}"
-        case ev.TaskAccepted():
-            return f"{e.task_id} accepted ({e.reason})"
-        case ev.TaskStopped():
-            return f"{e.task_id} stopped: {e.reason}"
-        case ev.TaskReopened():
-            return f"{e.task_id} reopened by {e.by}"
-        case ev.TaskSuperseded():
-            return f"{e.task_id} superseded by {e.by}"
-        case ev.ReviewRequested():
-            return f"waiting for your review of the PRD ({e.task_id} attempt {e.attempt})"
-        case ev.ReviewDecided() if e.by == "user":
-            return f"review of {e.task_id}: {e.decision}"
-        case ev.ChangeRequested():
-            return f"change {e.change_id} → {e.phase}"
-        case ev.RunEnded():
-            return f"run {e.status}: {e.reason}"
-    return None

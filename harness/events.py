@@ -69,7 +69,7 @@ class ProjectRead(EventBase):
 
 
 class ResultWritten(EventBase):
-    """D-057: the accepted result was written into the project, on the user's yes."""
+    """D-057, D-058: the result was written into the project, as the run completed ("auto") or on the user's yes."""
 
     type: Literal["result_written"] = "result_written"
     files: list[str]             # relative to the project

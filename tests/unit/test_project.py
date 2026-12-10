@@ -129,3 +129,24 @@ def test_a_project_session_needs_a_task_and_can_reopen_its_runs(tmp_path):
     assert again.attach(first.orch.run_dir).endswith("completed")
     assert again.orch.scenario.input_root == root.resolve()
 
+
+
+def test_a_change_request_after_the_write_rebuilds_and_writes_again(tmp_path):  # D-058
+    from tests.unit.test_m3_flow import PASS, SUITE, CORRECT, spec, swept, write_and_submit
+    rebuilt = write_and_submit("test_orders.py", SUITE) + PASS + \
+        write_and_submit("filter_orders.py", CORRECT + "# sorted by id\n", summary="done")
+    root = project(tmp_path)
+    s = Session(FakeClient([]), project=root, run_client=lambda: FakeClient(FULL + swept(spec()) + rebuilt),
+                out=lambda t: None, sleep=lambda x: None)
+    s.answers.put(("approved", "ok"))
+    s.turn_from_user = True
+    s.call("start_run", {"task": "Filter the orders."})
+    s.thread.join(timeout=10)
+    s.turn_from_user, s.last_user_text = True, "Sort them by id."
+    s.call("request_change", {"phase": "spec", "change": "sort by id"})
+    s.thread.join(timeout=10)
+    state = s.orch.state()
+    assert state.status == "completed", state.reason
+    assert [(w.by, w.files) for w in state.written] == [("auto", ["test_orders.py", "filter_orders.py"]),
+                                                       ("auto", ["filter_orders.py"])]
+    assert (root / "filter_orders.py").read_text().endswith("# sorted by id\n")
