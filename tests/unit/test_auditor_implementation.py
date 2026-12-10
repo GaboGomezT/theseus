@@ -87,3 +87,20 @@ def test_input_files_come_from_the_scenario_not_the_workspace(audit, tmp_path):
     copied = (tmp_path / "audit" / "T2-attempt-1" / "orders.json").read_text()
     assert copied == ORDERS
     assert result.verdict == "accept", result.evidence
+
+
+def test_in_a_project_run_an_edited_project_file_is_audited_as_submitted(tmp_path):  # D-057
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "orders.json").write_text(ORDERS)
+    (project / "filter_orders.py").write_text(MISSES_C2)  # the project's own, older version
+    workspace, suite = tmp_path / "workspace", tmp_path / "suite"
+    workspace.mkdir()
+    suite.mkdir()
+    (suite / "test_orders.py").write_text(SUITE)
+    (workspace / "filter_orders.py").write_text(CORRECT)  # the implementer's edit of it
+    result = audit_implementation(
+        source=workspace, submitted=["filter_orders.py"], suite_dir=suite, suite_files=["test_orders.py"],
+        audit_dir=tmp_path / "audit", input_files=[project / "orders.json", project / "filter_orders.py"],
+        module="filter_orders.py", criteria=CRITERIA, input_root=project)
+    assert result.verdict == "accept", result.evidence

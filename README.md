@@ -1,6 +1,6 @@
 # Theseus
 
-In 1950, Claude Shannon built a mechanical mouse named Theseus that learned its way through a maze. It's one of the earliest learning machines, and the name fits agents finding their way through a task.
+Claude Shannon built a mechanical mouse named Theseus that learned its way through a maze. It's one of the earliest learning machines, and the name fits agents finding their way through a task.
 
 Theseus is a team of agents that builds what you describe, in the directory you run it in. You talk to one orchestrator agent. Behind it, a product analyst writes a PRD, an architect turns it into a spec, and a test writer and an implementer build each unit. Researchers answer questions from your files and the web, and an auditor checks every phase before the next one builds on it. The delegation, task tracking, auditing and re-running are plain Python written for this project; a library only handles the calls to the model.
 
@@ -15,6 +15,8 @@ uv tool install /path/to/this/repo
 ```
 
 It reads your Anthropic API key from `ANTHROPIC_API_KEY`. It never reads your project's `.env`.
+
+An installed copy doesn't pick up later changes to the repo: reinstall with `uv tool install --reinstall /path/to/this/repo`, or install it with `--editable` while developing.
 
 ## Use
 
@@ -47,7 +49,7 @@ The team works on copies. Each run is recorded in `.theseus/runs/<run_id>/` insi
 | `prd.md`, `spec.md`, `research.md` | The PRD, the spec and the findings ledger |
 | `U1/tests/`, `U1/workspace/` | Each unit's test suite and code (`U1.2/…` when a unit was rebuilt) |
 
-When you accept, the accepted code and tests are copied into your directory at the paths the spec names.
+When you accept, the accepted code and tests are copied into your directory at the paths the experts wrote them, relative to its root. A run reads at most 300 of your files, and skips `.env`, `.git`, `.venv`, `.theseus`, `node_modules` and files over 1 MB.
 
 ## How it works
 

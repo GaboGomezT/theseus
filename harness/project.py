@@ -60,8 +60,12 @@ class Write:
 
 
 def result_plan(run: ev.RunState, run_dir: Path, project: Path) -> list[Write]:
-    """What accepting the result would write: every live accepted test suite and implementation."""
-    read = run.project_files or {}
+    """What accepting the result would write: every live accepted test suite and implementation.
+    A file counts as the user's edit if it differs from what the run read and from what an earlier
+    accept of this run wrote."""
+    read = dict(run.project_files or {})
+    for w in run.written:
+        read |= w.hashes
     plan: list[Write] = []
     for t in run.tasks.values():
         if t.status != "accepted" or t.expert not in ("test_writer", "implementer"):
@@ -91,13 +95,15 @@ def render_plan(plan: list[Write]) -> str:
     return "\n".join(lines)
 
 
-def write_result(plan: list[Write], project: Path) -> list[str]:
-    written = []
+def write_result(plan: list[Write], project: Path) -> dict[str, str]:
+    """Write the plan's new and changed files; returns each written path's hash."""
+    written = {}
     for w in plan:
         if w.status == "same":
             continue
         dest = project / w.path
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(w.source.read_text())
-        written.append(w.path)
+        text = w.source.read_text()
+        dest.write_text(text)
+        written[w.path] = sha256(text)
     return written

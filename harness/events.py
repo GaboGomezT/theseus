@@ -74,6 +74,7 @@ class ResultWritten(EventBase):
     type: Literal["result_written"] = "result_written"
     files: list[str]             # relative to the project
     overwritten_conflicts: list[str] = []
+    hashes: dict[str, str] = {}  # what each written file hashes to: a later accept treats it as known
 
 
 class RunResumed(EventBase):

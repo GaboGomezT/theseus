@@ -98,3 +98,13 @@ def test_a_project_session_needs_a_task_and_can_reopen_its_runs(tmp_path):
     again = Session(FakeClient([]), project=root, out=lambda t: None)
     assert again.attach(first.orch.run_dir).endswith("completed")
     assert again.orch.scenario.input_root == root.resolve()
+
+
+def test_files_an_earlier_accept_wrote_are_not_conflicts_for_the_next_one(tmp_path):
+    root = project(tmp_path)
+    s = run_project(tmp_path, root)
+    s.turn_from_user = True
+    s.call("accept_result", {"write": True, "overwrite_conflicts": False})
+    (s.orch.run_dir / "U1" / "workspace" / "filter_orders.py").write_text("# as a change request rebuilt it\n")
+    [code] = [w for w in result_plan(s.orch.state(), s.orch.run_dir, root) if w.path == "filter_orders.py"]
+    assert (code.status, code.conflict) == ("changed", False)  # Theseus wrote the old one, not the user

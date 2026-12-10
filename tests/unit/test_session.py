@@ -161,3 +161,10 @@ def test_reopening_a_run_that_waits_for_a_review_tells_the_agent_and_takes_the_a
     state = s.orch.state()
     assert state.status == "completed", state.reason
     assert len([e for e in s.orch.log.read() if isinstance(e, ev.ReviewRequested)]) == 1
+
+
+def test_missing_credentials_say_what_to_do_instead_of_crashing(tmp_path):
+    import anthropic
+    s, out = session(tmp_path, [anthropic.CredentialsError("Credentials file not found")])
+    s.respond("hi", from_user=True)
+    assert "set ANTHROPIC_API_KEY" in "".join(out) and s.messages == []

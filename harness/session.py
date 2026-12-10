@@ -283,7 +283,7 @@ class Session:
         if not self.project:
             return f"Accepted ({impl.task_id}).", False
         written = write_result(plan, self.project)  # D-057: the only place a run writes into the project
-        self.orch.emit(ev.ResultWritten, files=written, overwritten_conflicts=conflicts)
+        self.orch.emit(ev.ResultWritten, files=list(written), overwritten_conflicts=conflicts, hashes=written)
         return f"Accepted ({impl.task_id}). Wrote {', '.join(written) or 'nothing (no changes)'} into {self.project}.", False
 
     def tool_research(self, question: str) -> tuple[str, bool]:
@@ -365,9 +365,12 @@ class Session:
                     results.append({"type": "tool_result", "tool_use_id": b.id, "content": result, "is_error": is_error})
                 self.messages.append({"role": "user", "content": results})
             self.say("(stopping here: too many tool calls for one message)\n")
-        except anthropic.APIError as e:  # the session and the run survive a failed chat turn
+        except anthropic.AnthropicError as e:  # the session and the run survive a failed chat turn
             del self.messages[start:]
-            self.say(f"\n(the model call failed: {type(e).__name__}; say that again in a moment)\n")
+            if isinstance(e, anthropic.CredentialsError | anthropic.AuthenticationError):
+                self.say("\n(no working Anthropic credentials: set ANTHROPIC_API_KEY, then start again)\n")
+            else:
+                self.say(f"\n(the model call failed: {type(e).__name__}; say that again in a moment)\n")
 
     def serve(self, lines: Iterable[str], prompt: str = "> ") -> None:
         """Read the user's lines in a thread; answer them and the harness's notices in order. The session

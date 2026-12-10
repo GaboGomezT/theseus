@@ -150,11 +150,14 @@ def audit_test_suite(
         shutil.rmtree(audit_dir)
     audit_dir.mkdir(parents=True)
     files = []
+    if input_root:  # D-057: a project's files first, so the submission wins where it edits one
+        copy_inputs(input_files, input_root, audit_dir)
     for name in submitted:
         target = audit_dir / Path(name).name
         shutil.copy(source / name, target)
         files.append(target.name)
-    copy_inputs(input_files, input_root, audit_dir)
+    if not input_root:
+        copy_inputs(input_files, input_root, audit_dir)
     (audit_dir / module).write_text(stub_source(function))
 
     run = run_pytest(audit_dir, files)
@@ -255,12 +258,19 @@ def audit_implementation(
 
     # ---- Fresh copy: the implementation + the accepted suite + pristine input files
     # Input files are copied from the scenario, not from the workspace: edits to the data don't count.
+    # D-057: in a project run the inputs are the user's own code, which the implementer may edit and hand
+    # in; there, the project goes first and the submitted files win, so the audit tests what accept writes.
     if audit_dir.exists():
         shutil.rmtree(audit_dir)
     audit_dir.mkdir(parents=True)
+    if input_root:
+        copy_inputs(input_files, input_root, audit_dir)
     for name in submitted:
-        shutil.copy(source / name, audit_dir / Path(name).name)
-    copy_inputs(input_files, input_root, audit_dir)
+        target = audit_dir / (name if input_root else Path(name).name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(source / name, target)
+    if not input_root:
+        copy_inputs(input_files, input_root, audit_dir)
     for name in suite_files:
         shutil.copy(suite_dir / name, audit_dir / name)
 
