@@ -116,6 +116,29 @@ def result_plan(run: ev.RunState, run_dir: Path, project: Path) -> list[Write]:
     return plan
 
 
+def check_delivered(run: ev.RunState, run_dir: Path, project: Path, scratch: Path) -> str:
+    """D-060: run every accepted suite against the project as it is now, in a copy (pytest never runs
+    in the user's directory). Used when files were held back, so the delivery isn't the audited set."""
+    from harness.auditor import run_pytest  # the auditor's pytest runner, without secrets
+    import shutil
+    if scratch.exists():
+        shutil.rmtree(scratch)
+    scratch.mkdir(parents=True)
+    for f in project_files(project):
+        target = scratch / f.relative_to(project)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(f, target)
+    suites = sorted({o.path for o in unit_outputs(run, run_dir) if o.expert == "test_writer"})
+    result = run_pytest(scratch, suites)
+    failed = [f"{o.name}: {o.message}" for o in result.outcomes if o.outcome != "passed"]
+    if result.outcomes and not failed:
+        return f"all {len(result.outcomes)} tests of the accepted suites pass against your directory as it is now"
+    if not result.outcomes:
+        return "the accepted suites could not run against your directory as it is now"
+    return (f"{len(failed)} of {len(result.outcomes)} tests of the accepted suites fail against your directory "
+            f"as it is now: " + "; ".join(failed[:5]))
+
+
 def render_plan(plan: list[Write]) -> str:
     if not plan:
         return "Nothing to write."

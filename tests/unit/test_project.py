@@ -69,6 +69,7 @@ def test_the_result_is_written_as_soon_as_the_run_completes(tmp_path):  # D-058
     assert (written.by, written.files) == ("auto", ["test_orders.py", "filter_orders.py"])
     notices = [text for kind, text in iter_inbox(s) if kind == "notice"]
     assert any("Its result was written into" in n and "- filter_orders.py (new)" in n for n in notices)
+    assert any("Every accepted suite passed against exactly these files" in n for n in notices)
     assert not any(n.startswith("The run ended completed: all tasks accepted") and "written" not in n for n in notices)
 
 
@@ -98,6 +99,11 @@ def test_a_file_the_user_changed_during_the_run_is_held_back_until_they_say_yes(
     notices = [text for kind, text in iter_inbox(s) if kind == "notice"]
     assert any("Not written, because the user changed them since the run read them: filter_orders.py" in n
                for n in notices)
+    [written] = s.orch.state().written  # D-060: what the user now has was tested, and the result logged
+    assert written.held_back == ["filter_orders.py"]
+    assert written.check.startswith("the accepted suites could not run") or " fail against your directory" in written.check
+    assert any("with the user's version, " + written.check in n for n in notices)
+    assert not (root / "pytest.ini").exists()  # the check ran in a copy, not in the user's directory
 
     s.turn_from_user = True
     refused, is_error = s.call("accept_result", {"write": True, "overwrite_conflicts": False})

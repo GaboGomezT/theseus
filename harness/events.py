@@ -76,6 +76,8 @@ class ResultWritten(EventBase):
     overwritten_conflicts: list[str] = []
     hashes: dict[str, str] = {}  # what each written file hashes to: a later accept treats it as known
     by: str = "user"             # D-058: "auto" when written as the run completed
+    held_back: list[str] = []    # D-060: files the user changed during the run, not written
+    check: str = ""              # D-060: what the suites showed against the files the user now has
 
 
 class RunResumed(EventBase):

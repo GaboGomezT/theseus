@@ -27,7 +27,7 @@ from harness import events as ev
 from harness.artifacts import ResearchAnswer, findings_of
 from harness.experts import RESEARCH_CALLS_PER_ATTEMPT, RESEARCHER
 from harness.orchestrator import NotResumable, Orchestrator, RunHalted, Scenario, Task
-from harness.project import render_plan, result_plan, write_result
+from harness.project import check_delivered, render_plan, result_plan, write_result
 from harness.ui import PlainView, RichView, progress_line  # noqa: F401 (progress_line: re-exported)
 from harness.project import runs_root as runs_root_of
 from harness.report import render_board, render_run, render_trail
@@ -213,14 +213,21 @@ class Session:
         safe = [w for w in plan if not w.conflict]
         conflicts = [w.path for w in plan if w.conflict]
         written = write_result(safe, self.project)
-        if written:
-            self.orch.emit(ev.ResultWritten, files=list(written), hashes=written, by="auto")
+        check = check_delivered(state, self.orch.run_dir, self.project, self.orch.run_dir / "delivered-check") \
+            if conflicts else ""  # D-060: the directory isn't the audited set, so test what the user has
+        if written or conflicts:
+            self.orch.emit(ev.ResultWritten, files=list(written), hashes=written, by="auto", held_back=conflicts,
+                           check=check)
         shown = render_plan([w for w in safe if w.status != "same"]) if written else "nothing (no changes)"
+        verified = ("\nEvery accepted suite passed against exactly these files, in the last unit's audit."
+                    if not conflicts else "")
         held = (f"\nNot written, because the user changed them since the run read them: {', '.join(conflicts)}. "
-                f"Ask the user whether to overwrite them; if yes, call accept_result with write=true and "
+                f"The suites were audited with Theseus's version of those files; with the user's version, {check}. "
+                f"Tell the user both. Ask whether to overwrite them; if yes, call accept_result with write=true and "
                 f"overwrite_conflicts=true." if conflicts else "")
+
         self.inbox.put(("notice", f"The run ended completed: {state.reason}. Its result was written into "
-                                  f"{self.project}:\n{shown}{held}"))
+                                  f"{self.project}:\n{shown}{verified}{held}"))
 
     # ---------- Tools ----------
 
