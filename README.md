@@ -149,7 +149,17 @@ The unit tests (`tests/unit/`) use a scripted fake model. They make no API calls
 
 ### Scenario tests
 
-Scenarios run the whole team against the real model, so they cost API calls. Each one has a fixed task, input files and an expected outcome, and some stage a failure on purpose. All of them use the same task: implement `filter_orders(status)` over a small `orders.json`, where some old orders use the legacy status code `"P"` instead of `"paid"`.
+Scenarios check that Theseus behaves correctly when something goes wrong. Each variant stages one thing that could go wrong in a real run, then checks how the run handles it:
+- an expert's work fails its audit, and the retry has to fix it;
+- a spec quietly drops a requirement, and its tests would still pass;
+- the task can't be done at all;
+- a tool raises an exception;
+- the API is overloaded;
+- the process dies in the middle of a task.
+
+The check is on how the run ends: retried, recovered, or stopped with a reason and a next action. Two variants with nothing staged check that the full flow works and that research shapes the product.
+
+All variants use the same small task: implement `filter_orders(status)` over an `orders.json` where some old orders use the legacy status code `"P"` instead of `"paid"`. Each has fixed input files and an expected outcome. They run the whole team against the real model, so they cost API calls.
 
 Each variant is described in the tables below, then how to run them.
 
