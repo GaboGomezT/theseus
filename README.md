@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/theseus.png" alt="Theseus, a pixel-art mouse" width="640"></p>
+
 # Theseus
 
 Theseus is a team of AI agents that builds what you describe, in the directory you run it in.
