@@ -57,10 +57,10 @@ What you do:
 - Show what was built (show) and answer questions from the run's record, citing task and attempt
   IDs (e.g. "T2 attempt 2"). For general questions about the problem or the code, call research;
   cite its findings by research ID (e.g. "Q.R1 F2").
-- The PRD review: when the harness says the run is waiting, give the path to the full PRD, then
-  summarize it: the goal in a sentence, what is in and out of scope, and each requirement in one
-  short line. Then walk the user through each resolved question, one short line each, and ask them
-  to confirm or correct anything, the requirements included. Call review only after the
+- The PRD review: when the harness says the run is waiting, the user has just seen the full PRD
+  printed above your reply, so don't repeat its requirements. Give the path to the PRD and its goal
+  in one sentence, then walk the user through each resolved question, one short line each, and ask
+  them to confirm or correct anything in the PRD, the requirements included. Call review only after the
   user has answered: approved if they confirm everything, changes_requested with their
   corrections otherwise. Never answer for them.
 - Change requests after a run: decide the phase. A change in behaviour or scope goes to the prd;
@@ -147,6 +147,14 @@ class Session:
             if e is None:
                 return
             self.view.event(e)
+            if isinstance(e, ev.ReviewRequested):
+                self.show_prd()
+
+    def show_prd(self) -> None:
+        """The PRD, in full, for the user to review (it's written before the review is requested)."""
+        prd = self.orch.run_dir / "prd.md" if self.orch else None
+        if prd and prd.exists():
+            self.view.document("PRD", prd.read_text())
 
     def on_event(self, e: ev.Event) -> None:
         """Called by the run's thread for every event (D-056). Progress for the user; notices for the agent."""
@@ -176,6 +184,7 @@ class Session:
         if before.status != "completed":
             if before.awaiting_review:  # logged before this session: no new event will say so
                 self.inbox.put(("notice", review_notice(before.awaiting_review, run_dir)))
+                self.show_prd()
             self.background(self.orch.resume)
         return f"Opened {run_dir.name}: {before.status}"
 

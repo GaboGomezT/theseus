@@ -1,6 +1,7 @@
 """The orchestrator agent you chat with (D-056), with a scripted fake model for the chat and another
 for the run. The run works in a background thread; every wait here has a timeout."""
 
+import threading
 import time
 
 from harness import events as ev
@@ -40,6 +41,9 @@ def test_a_run_from_the_chat_waits_for_the_users_review_then_completes_and_is_ac
     kind, notice = s.inbox.get(timeout=5)
     assert kind == "notice" and "Q1: Does P mean paid? → resolved: Yes" in notice
     prd = s.orch.run_dir / "prd.md"
+    threading.Thread(target=s.print_progress, daemon=True).start()  # as serve() does
+    until(lambda: "----- end of PRD -----" in "".join(out))  # printed for the user, in full
+    assert prd.read_text().rstrip() in "".join(out)
     assert "The full PRD, at " in notice and f"{prd.parent.name}/prd.md:" in notice and prd.read_text()[:200] in notice
 
     s.respond(notice, from_user=False)  # the agent can't approve on its own

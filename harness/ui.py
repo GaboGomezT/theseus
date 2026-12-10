@@ -217,6 +217,9 @@ class PlainView:
         if line:
             self.note(f"  · {line}\n")
 
+    def document(self, title: str, text: str) -> None:
+        self.note(f"\n----- {title} -----\n{text.rstrip()}\n----- end of {title} -----\n")
+
     def reply_begin(self) -> None:
         self.lock.acquire()
 
@@ -271,6 +274,16 @@ class RichView:
                         text.append(f"{symbol} ", style=f"bold {color}")
                         text.append(line.text, style="bright_black" if line.kind == "info" else "default")
                     c.print(text)
+
+    def document(self, title: str, text: str) -> None:
+        """A whole document, e.g. the PRD at its review, in a box."""
+        from rich.markdown import Markdown
+        from rich.panel import Panel
+        with self.lock:
+            c = self.console()
+            c.print()
+            c.print(Panel(Markdown(text, code_theme="ansi_dark"), title=f"[bold]{title}[/]", title_align="left",
+                          border_style="cyan", padding=(1, 2)))
 
     def reply_begin(self) -> None:
         self.buffer, self.started_reply = "", False
