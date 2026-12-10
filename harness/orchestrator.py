@@ -1,8 +1,10 @@
 """The orchestrator: delegation, task tracking, auditing and re-running, in plain code (D-001, D-012).
 
 Two plans. M1 (the fault variants): we play the planner, T1 test writer → T2 implementer (D-007).
-M3 (D-036, D-037): T1 researcher → T2 product analyst → [PRD review gate] → T3 architect, then one
+M3 (D-037, D-051, D-052): T1 product analyst → [PRD review gate] → T2 architect, then one
 test-writer + implementer pair per spec unit, created from the accepted spec and logged as tasks.
+Any M3 expert can delegate a question with `research`: that runs a researcher sub-task (T1.R1, ...)
+under the same accept / retry / stop rules, and its accepted findings join the run's ledger.
 Every decision is appended to the event log before anything acts on it (D-005), and the
 rules for accept / retry / stop are D-023.
 
@@ -11,6 +13,7 @@ state as replayed from the log, never from local variables. So a fresh run and a
 take the same path, and a resume continues from the last thing the log shows.
 """
 
+import json
 import os
 import shutil
 import sys
@@ -26,10 +29,12 @@ import anthropic
 
 from harness import events as ev
 from harness.agent_loop import AttemptContext, Limits, run_attempt
-from harness.artifacts import (Prd, Research, Spec, audit_prd, audit_research, audit_spec, render_plan, render_prd,
-                               render_spec, web_snapshots)
+from harness.artifacts import (Prd, ResearchAnswer, Spec, audit_prd, audit_research, audit_spec, findings_of, ledger,
+                               render_prd, render_research, render_spec, web_snapshots)
 from harness.auditor import AuditResult, audit_implementation, audit_test_suite
-from harness.experts import ANALYST, ARCHITECT, EXPERTS, IMPLEMENTER, RESEARCHER, TEST_WRITER, Expert
+from harness.report import render_board
+from harness.experts import (ANALYST, ARCHITECT, EXPERTS, IMPLEMENTER, RESEARCH_CALLS_PER_ATTEMPT, RESEARCH_TOOL,
+                             RESEARCHER, TEST_WRITER, Expert)
 from harness.faults import ApiFault, ToolFault
 from harness.tools import Toolbox, sha256
 
@@ -48,6 +53,8 @@ ENDING_NOTES = {  # D-023, D-034: the note a retry brief gets when the previous 
                     "Your work is still in your workspace.",
     "harness_error": "Your previous attempt was cut short by an error in the harness, not by anything you did. "
                      "Your work is still in your workspace.",
+    "research_interrupted": "Your previous attempt was cut short while a research call was running, not by "
+                            "anything you did. Findings already accepted are in the ledger.",
 }
 
 # D-028: API failures only a person (or time) can fix end the run; they are never charged to the expert.
@@ -122,15 +129,17 @@ class Task:
     module: str | None = None     # e.g. "filter_orders.py"
     function: str | None = None
     unit: str | None = None       # M3: the spec unit it builds
+    parent: str | None = None     # D-051: for a research sub-task, the task that delegated it
+    parent_attempt: int | None = None
 
 
 def unit_tasks(n: int, unit, goal: str) -> list[Task]:
     """D-037: the test-writer + implementer pair for the n-th spec unit (0-based)."""
-    tests, code = f"T{4 + 2 * n}", f"T{5 + 2 * n}"
+    tests, code = f"T{3 + 2 * n}", f"T{4 + 2 * n}"
     criteria = [ev.Criterion(id=c.id, text=c.text) for c in unit.criteria]
     common = dict(criteria=criteria, module=f"{unit.module}.py", function=unit.function, unit=unit.id,
                   goal=f"Implement `{unit.signature}` in `{unit.module}.py`. It is part of this task: {goal}")
-    return [Task(tests, TEST_WRITER, f"{unit.id}/tests", ["T3"], **common),
+    return [Task(tests, TEST_WRITER, f"{unit.id}/tests", ["T2"], **common),
             Task(code, IMPLEMENTER, f"{unit.id}/workspace", [tests], **common)]
 
 
@@ -156,9 +165,8 @@ class Orchestrator:
         self.log = ev.EventLog(self.run_dir, self.run_id)
         if scenario.flow == "m3":
             self.tasks = [
-                Task("T1", RESEARCHER, folder="research", depends_on=[], goal=scenario.goal),
-                Task("T2", ANALYST, folder="analyst", depends_on=["T1"], goal=scenario.goal),
-                Task("T3", ARCHITECT, folder="architect", depends_on=["T2"], goal=scenario.goal),
+                Task("T1", ANALYST, folder="analyst", depends_on=[], goal=scenario.goal),
+                Task("T2", ARCHITECT, folder="architect", depends_on=["T1"], goal=scenario.goal),
             ]
         else:
             m1 = dict(goal=scenario.goal, criteria=scenario.criteria, module=scenario.module,
@@ -214,13 +222,14 @@ class Orchestrator:
 
     def create(self, t: Task) -> None:
         self.emit(ev.TaskCreated, task_id=t.task_id, expert=t.expert.role, goal=t.goal, criteria=t.criteria,
-                  depends_on=t.depends_on, unit=t.unit, module=t.module, function=t.function)
+                  depends_on=t.depends_on, unit=t.unit, module=t.module, function=t.function,
+                  parent=t.parent, parent_attempt=t.parent_attempt)
 
     def sync_tasks(self) -> None:
         """D-029: tasks created during the run (the spec's units) come back from the log on a resume."""
         known = {t.task_id for t in self.tasks}
         for ts in self.state().tasks.values():
-            if ts.task_id not in known:
+            if ts.task_id not in known and ts.parent is None:  # research sub-tasks run inside their caller
                 expert = EXPERTS[ts.expert]
                 folder = f"{ts.unit}/tests" if expert is TEST_WRITER else f"{ts.unit}/workspace"
                 self.tasks.append(Task(ts.task_id, expert, folder, ts.depends_on, goal=ts.goal, criteria=ts.criteria,
@@ -231,7 +240,7 @@ class Orchestrator:
         run = self.state()
         if run.status == "completed":
             raise NotResumable("the run already completed")
-        stopped = [t for t in run.tasks.values() if t.status == "stopped"]
+        stopped = [t for t in run.tasks.values() if t.status == "stopped" and t.parent is None]
         if stopped:
             t = stopped[0]
             raise NotResumable(f"{t.task_id} stopped at its attempt limit; that needs a person to change the "
@@ -283,6 +292,7 @@ class Orchestrator:
             return self.state()
 
         self.emit(ev.RunEnded, status="completed", reason="all tasks accepted")
+        self.write_views()
         return self.state()
 
     # ---------- Between tasks: views, the review gate, the spec's units (M3) ----------
@@ -290,15 +300,12 @@ class Orchestrator:
     def after_accepted(self, t: Task) -> None:
         """What follows an accepted artifact. Safe to repeat on a resume: each step checks the log first."""
         run = self.state()
-        if t.expert is RESEARCHER:
-            (self.run_dir / "plan.md").write_text(render_plan(self.hand_in(RESEARCHER, Research)))
-        elif t.expert is ANALYST:
+        if t.expert is ANALYST:
             prd = self.hand_in(ANALYST, Prd)
             if not any(r.task_id == t.task_id for r in run.reviews):  # D-043, D-047: auto until M6
                 self.emit(ev.ReviewDecided, task_id=t.task_id, gate="prd", decision="approved", by="auto",
                           reason=AUTO_REVIEW, to_confirm=[
-                              f"{q.id}: {q.text} → " + (f"assumed: {q.assumption}" if q.assumption.strip()
-                                                       else "left open") for q in prd.open_questions])
+                              f"{q.id}: {q.text} → resolved: {q.resolution}" for q in prd.open_questions])
             (self.run_dir / "prd.md").write_text(render_prd(prd, AUTO_REVIEW))
         elif t.expert is ARCHITECT:
             spec = self.hand_in(ARCHITECT, Spec)
@@ -308,6 +315,73 @@ class Orchestrator:
                     for pair in unit_tasks(n, unit, self.scenario.goal):
                         self.create(pair)
                         self.tasks.append(pair)
+        self.write_views()
+
+    def write_views(self) -> None:
+        """The task board (D-052 (2): planning is delegation) and the findings ledger, for people."""
+        run = self.state()
+        (self.run_dir / "tasks.md").write_text(render_board(run))
+        if self.scenario.flow == "m3":
+            (self.run_dir / "research.md").write_text(render_research(ledger(run)))
+
+    # ---------- Research, delegated (D-051, D-052) ----------
+
+    def ledger_for_brief(self) -> list[dict]:
+        return [e.finding.model_dump() for e in ledger(self.state())]
+
+    def research(self, caller: Task, attempt: int, question: str) -> tuple[str, bool]:
+        """Run a researcher sub-task for the caller's question, synchronously (D-052 (3)).
+
+        Its accepted findings, numbered in the run's ledger, are the tool result. If it stops, the
+        caller gets a tool error and carries on. If the API halts the run inside it, the caller's
+        attempt is closed too, uncharged (D-052 (10)), and the halt goes on up.
+        """
+        mine = [ts for ts in self.state().tasks.values() if ts.parent == caller.task_id]
+        if sum(ts.parent_attempt == attempt for ts in mine) >= RESEARCH_CALLS_PER_ATTEMPT:
+            return (f"Research budget used: {RESEARCH_CALLS_PER_ATTEMPT} calls per attempt. "
+                    f"Work with the findings in the ledger."), True
+        sub_id = f"{caller.task_id}.R{len(mine) + 1}"
+        sub = Task(sub_id, RESEARCHER, f"research/{sub_id}", [], goal=question,
+                   parent=caller.task_id, parent_attempt=attempt)
+        self.create(sub)
+        outer = self.current
+        try:
+            accepted = self.run_task(sub)
+        except RunHalted as h:
+            self.current = outer
+            self.emit(ev.TaskStopped, task_id=sub_id, reason=f"cut short: {h.reason}",
+                      next_action=f"None: {caller.task_id} is retried and can ask again.")
+            self.end_caller_attempt(caller, attempt, f"research {sub_id} was cut short: {h.reason}")
+            raise
+        finally:
+            self.current = outer
+        self.write_views()
+        if not accepted:
+            return f"Research {sub_id} stopped without an accepted answer: {self.state().tasks[sub_id].final_reason}", True
+        answer = ResearchAnswer.model_validate(self.hand_in_of(sub_id))
+        findings = findings_of(self.state(), sub_id)
+        return json.dumps({"research": sub_id, "answer": answer.answer,
+                           "findings": [f.model_dump() for f in findings]}, ensure_ascii=False), False
+
+    def end_caller_attempt(self, caller: Task, attempt: int, note: str) -> None:
+        """D-052 (10): the caller's attempt ends uncharged when its research was cut short."""
+        a = self.state().tasks[caller.task_id].attempts[-1]
+        last_ts = a.steps[-1].ts if a.steps else a.started_at
+        self.emit(ev.AttemptEnded, task_id=caller.task_id, attempt=attempt, ended_by="research_interrupted",
+                  turns_used=sum(isinstance(x, ev.ModelTurn) for x in a.steps),
+                  elapsed_s=(last_ts - a.started_at).total_seconds() if a.started_at else 0.0, error=note)
+
+    def hand_in_of(self, task_id: str) -> dict:
+        ts = self.state().tasks[task_id]
+        return next(a for a in ts.attempts if a.audit and a.audit.verdict == "accept").submission
+
+    def research_sources(self) -> dict[str, Path]:
+        """What a researcher can read, by the name it sees, mapped to the originals (for V3)."""
+        sources = {f.name: f for f in self.scenario.input_files}
+        repo = self.scenario.repo
+        if repo:
+            sources |= {str(p.relative_to(repo)): p for p in repo.rglob("*") if p.is_file()}
+        return sources
 
     def hand_in(self, expert: Expert, model):
         """The accepted hand-in of the task this expert did, from the log, as its artifact."""
@@ -325,23 +399,25 @@ class Orchestrator:
     def brief_for(self, t: Task, attempts: list[ev.AttemptState], criteria: list[ev.Criterion]) -> str:
         s = self.scenario
         feedback = self.feedback_for(t, attempts)
+        previous = self.previous_hand_in(attempts)
         if t.expert is RESEARCHER:
-            return RESEARCHER.build_brief(s.goal, [f.name for f in s.input_files], feedback=feedback,
-                                          previous=self.previous_hand_in(attempts))
+            asked_by = self.state().tasks[t.parent].expert.replace("_", " ")
+            return RESEARCHER.build_brief(t.goal, asked_by, s.goal, sorted(self.research_sources()),
+                                          self.ledger_for_brief(), feedback=feedback, previous=previous)
         if t.expert is ANALYST:
-            return ANALYST.build_brief(self.hand_in(RESEARCHER, Research), feedback, self.previous_hand_in(attempts))
+            return ANALYST.build_brief(s.goal, [f.name for f in s.input_files], self.ledger_for_brief(),
+                                       feedback, previous)
         if t.expert is ARCHITECT:
-            return ARCHITECT.build_brief(s.goal, self.hand_in(ANALYST, Prd), self.hand_in(RESEARCHER, Research),
-                                         feedback, self.previous_hand_in(attempts))
-        return t.expert.build_brief(t.goal, criteria, feedback)
+            return ARCHITECT.build_brief(s.goal, self.hand_in(ANALYST, Prd), self.ledger_for_brief(), feedback, previous)
+        ledger_now = self.ledger_for_brief() if s.flow == "m3" else None
+        return t.expert.build_brief(t.goal, criteria, feedback, ledger=ledger_now)
 
     def prepare_folder(self, t: Task, folder: Path) -> None:
-        """D-016, D-046, D-050: what each expert may read. Copied once (D-029)."""
+        """D-016, D-052 (6): what each expert may read. Copied once (D-029)."""
         s = self.scenario
-        if t.expert is ARCHITECT:
-            if s.repo and not any(folder.iterdir()):  # only the existing code, never the inputs
-                shutil.copytree(s.repo, folder, dirs_exist_ok=True)
-        elif "read_file" in t.expert.tools:
+        if t.expert is RESEARCHER and s.repo:  # D-052 (6): only researchers read the existing code
+            shutil.copytree(s.repo, folder, dirs_exist_ok=True)
+        if "read_file" in t.expert.tools:
             for f in s.input_files:
                 if not (folder / f.name).exists():
                     shutil.copy(f, folder / f.name)
@@ -396,7 +472,11 @@ class Orchestrator:
                           detail=f"{c} removed from the implementer brief")
 
             ctx = AttemptContext(self.log, self.run_id, t.task_id, n)
-            result = run_attempt(self.client, ctx, t.expert.config, toolbox, brief, self.limits, self.sleep)
+            delegated = None
+            if s.flow == "m3" and t.expert is not RESEARCHER:  # D-052 (1): every M3 expert can delegate research
+                delegated = {"research": (RESEARCH_TOOL, lambda inp, t=t, n=n: self.research(t, n, inp["question"]))}
+            result = run_attempt(self.client, ctx, t.expert.config, toolbox, brief, self.limits, self.sleep,
+                                 delegated=delegated)
             if result.ended_by == "submitted" and t.task_id == self.crash_task:
                 # D-030: the submit is in the log; die before attempt_ended, as a killed process would.
                 self.emit(ev.FaultInjected, task_id=t.task_id, attempt=n, fault="crash-after-submit",
@@ -415,7 +495,23 @@ class Orchestrator:
         """D-029: log how an attempt that died mid-way ended, from what its steps show. Nothing is re-run.
 
         D-035: if it died during an edit, first make the file match the log.
+        D-052 (10): if it died while a research call ran, that sub-task and this attempt are closed
+        as interrupted and neither is charged; findings already accepted stay in the ledger.
         """
+        run = self.state()
+        open_research = [ts for ts in run.tasks.values() if ts.parent == t.task_id and ts.parent_attempt == a.n
+                         and ts.status not in ("accepted", "stopped")]
+        for sub in open_research:
+            last = sub.attempts[-1] if sub.attempts else None
+            if last and last.ended_by is None:
+                self.emit(ev.AttemptEnded, task_id=sub.task_id, attempt=last.n, ended_by="interrupted",
+                          turns_used=sum(isinstance(x, ev.ModelTurn) for x in last.steps), elapsed_s=0.0,
+                          error="the process died during this research call")
+            self.emit(ev.TaskStopped, task_id=sub.task_id, reason="the process died during this research call",
+                      next_action=f"None: {t.task_id} is retried and can ask again.")
+        if open_research:
+            self.end_caller_attempt(t, a.n, f"the process died during research {open_research[0].task_id}")
+            return
         submission = a.submission
         last_ts = a.steps[-1].ts if a.steps else a.started_at
         elapsed = (last_ts - a.started_at).total_seconds() if a.started_at else 0.0
@@ -486,10 +582,10 @@ class Orchestrator:
         source = self.run_dir / t.folder
         audit_dir = self.run_dir / "audit" / f"{t.task_id}-attempt-{n}"
         if t.expert is RESEARCHER:  # D-039: deterministic rules on the artifacts
-            audit = audit_research(Research.model_validate(submission), s.input_files,
+            audit = audit_research(ResearchAnswer.model_validate(submission), self.research_sources(),
                                    web_snapshots(self.state(), self.run_dir / "web"))
         elif t.expert is ANALYST:
-            audit = audit_prd(Prd.model_validate(submission), self.hand_in(RESEARCHER, Research))
+            audit = audit_prd(Prd.model_validate(submission), [e.finding for e in ledger(self.state())])
         elif t.expert is ARCHITECT:
             audit = audit_spec(Spec.model_validate(submission), self.hand_in(ANALYST, Prd),
                                interface=(Path(s.module).stem, s.function))

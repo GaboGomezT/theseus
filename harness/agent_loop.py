@@ -10,6 +10,8 @@ tools it asks for, send the results back, repeat. What's new:
   resets it), so our code also counts across the attempt and, at the cap, appends the provider's
   tool-removal message instead of editing `tools` (which would break the conversation).
   A `pause_turn` from the server is resumed as is, without a nudge.
+- Delegated tools (D-051: `research`) are handled by the orchestrator, not the toolbox: the call
+  runs a whole sub-task and its accepted result comes back as the tool result.
 - Every model turn and every tool call is appended to the event log as it happens (D-005).
 - No human in the loop: it never prompts for input (D-014).
 - Failure policy (D-028): tool errors go back to the model; brief API problems are retried here,
@@ -126,10 +128,13 @@ def run_attempt(
     brief: str,
     limits: Limits,
     sleep: Callable[[float], None] = time.sleep,
+    delegated: dict[str, tuple[dict, Callable[[dict], tuple[str, bool]]]] | None = None,
 ) -> AttemptResult:
+    """`delegated` maps a tool name to (its definition, a handler returning (result, is_error))."""
     start = time.monotonic()
+    delegated = delegated or {}
     conversation = [{"role": "user", "content": brief}]
-    tools = toolbox.definitions() + [expert.submit_definition]
+    tools = toolbox.definitions() + [d for d, _ in delegated.values()] + [expert.submit_definition]
     searchable = expert.web_search_cap > 0
     if searchable:
         tools.append(web_search_tool(expert.web_search_cap))  # declared once; `tools` never changes during the attempt
@@ -137,9 +142,10 @@ def run_attempt(
     search_queries: dict[str, dict] = {}
     search_removed = not searchable
     turn = 0
+    delegated_s = 0.0  # time spent in delegated sub-tasks: they have their own limits, so it's not the caller's
 
     def elapsed() -> float:
-        return time.monotonic() - start
+        return time.monotonic() - start - delegated_s
 
     while True:
         if turn >= limits.max_turns:
@@ -208,6 +214,10 @@ def run_attempt(
             if block.name == SUBMIT:
                 submission = block.input
                 result, is_error, tb = "Submission received.", False, None
+            elif block.name in delegated:  # D-051: runs a sub-task; its events are logged in between
+                result, is_error = delegated[block.name][1](block.input)
+                tb = None
+                delegated_s += time.monotonic() - t1
             else:
                 def journal(path, before, after, tool=block.name):  # D-035: the intent, before the write
                     ctx.log.append(ToolStarted(

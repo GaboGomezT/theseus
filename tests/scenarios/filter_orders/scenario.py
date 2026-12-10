@@ -23,8 +23,8 @@ Seven variants. Six exercise the M1/M2 plan with hand-written criteria:
                 audits that submission from the log, re-running nothing, and the run completes
                 (D-029, D-030).
 And one runs the full M3 flow, where the experts produce the criteria:
-- "full":       researcher → analyst → (auto-approved PRD gate) → architect → one test-writer +
-                implementer pair per spec unit (D-036, D-037, D-050).
+- "full":       analyst → (auto-approved PRD gate) → architect → one test-writer + implementer pair
+                per spec unit, each able to delegate research as a sub-task (D-037, D-051, D-052).
 """
 
 from pathlib import Path

@@ -1,13 +1,13 @@
-"""Expert definitions (D-007, D-014, D-017, D-019, D-021, D-045, D-046, D-049)."""
+"""Expert definitions (D-007, D-014, D-017, D-019, D-021, D-050, D-052)."""
 
 import json
 
 import pytest
 from pydantic import BaseModel
 
-from harness.artifacts import Prd, Research
+from harness.artifacts import Prd, ResearchAnswer, Spec
 from harness.events import Criterion
-from harness.experts import ANALYST, ARCHITECT, EXPERTS, IMPLEMENTER, RESEARCHER, TEST_WRITER
+from harness.experts import ANALYST, ARCHITECT, EXPERTS, IMPLEMENTER, RESEARCH_TOOL, RESEARCHER, TEST_WRITER
 from harness.tools import TOOL_DEFINITIONS
 
 CRITERIA = [Criterion(id="C1", text="matches status"), Criterion(id="C2", text='"paid" matches "P"')]
@@ -99,7 +99,7 @@ def test_implementer_is_told_to_fix_without_breaking_what_passes():
     assert "even if that breaks" not in prompt              # D-026's advice to create alternation is gone
 
 
-# ---------- Researcher (D-042, D-044, D-045) ----------
+# ---------- Research, the delegated service (D-044, D-051, D-052) ----------
 
 
 def _same_shape(schema: dict, model: type[BaseModel]):
@@ -112,25 +112,19 @@ def _same_shape(schema: dict, model: type[BaseModel]):
             _same_shape(prop["items"] if prop["type"] == "array" else prop, inner)
 
 
-def test_researcher_submit_matches_the_research_artifact():
-    _same_shape(RESEARCHER.config.submit_definition["input_schema"], Research)
+@pytest.mark.parametrize("expert, model", [(RESEARCHER, ResearchAnswer), (ANALYST, Prd), (ARCHITECT, Spec)],
+                         ids=lambda x: getattr(x, "role", ""))
+def test_artifact_submits_match_their_models(expert, model):
+    _same_shape(expert.config.submit_definition["input_schema"], model)
 
 
-HAND_IN = {
-    "findings": [{"id": "F1", "text": "Status is stored as a code", "source": {"location": "orders.json", "excerpt": '"st": "P"'}}],
-    "plan": {"goal": "Filter orders", "in_scope": [{"id": "S1", "text": "Filter by status", "cites": ["F1"]}],
-             "out_of_scope": [{"id": "S2", "text": "Pagination", "cites": []}],
-             "open_questions": [{"id": "Q1", "text": "Does P mean paid?"}]},
-}
+LEDGER = [{"id": "F1", "text": "P is a legacy code", "source": {"location": "orders.json", "excerpt": '"P"'}}]
 
 
-def test_a_researcher_hand_in_parses_as_research():
-    assert Research.model_validate(HAND_IN).findings[0].source.location == "orders.json"
-
-
-def test_researcher_reads_and_fetches_but_cannot_write_or_run_code():
+def test_only_researchers_read_sources():  # D-052 (6)
     assert {"read_file", "list_files", "fetch_url"} <= set(RESEARCHER.tools)
     assert not {"edit_file", "run_python"} & set(RESEARCHER.tools)
+    assert ANALYST.tools == [] and ARCHITECT.tools == []
 
 
 def test_only_the_researcher_can_search_the_web():  # D-044
@@ -138,70 +132,44 @@ def test_only_the_researcher_can_search_the_web():  # D-044
     assert all(e.config.web_search_cap == 0 for e in EXPERTS.values() if e is not RESEARCHER)
 
 
-def test_researcher_brief_names_the_input_files_and_the_search_budget():
-    brief = RESEARCHER.build_brief("Filter orders by status", ["orders.json", "notes.md"])
-    assert "Filter orders by status" in brief
-    assert "- orders.json\n- notes.md" in brief
-    assert "up to 5 web searches" in brief
-    assert "rejected" not in brief and "previous hand-in" not in brief
+def test_the_research_tool_takes_one_question():
+    assert RESEARCH_TOOL["input_schema"]["required"] == ["question"]
+    assert RESEARCH_TOOL["strict"] is True
+
+
+def test_researcher_brief_has_the_question_who_asked_the_files_and_the_ledger():
+    brief = RESEARCHER.build_brief("What does P mean?", "product analyst", "Filter orders", ["orders.json"], LEDGER)
+    assert brief.startswith("The product analyst asks:\nWhat does P mean?")
+    assert "- orders.json" in brief and "up to 5 web searches" in brief
+    assert json.loads(brief.split("Findings ledger so far (cite these IDs; call research for anything else you need):\n", 1)[1]) == LEDGER
 
 
 def test_researcher_retry_gets_the_feedback_and_its_rejected_hand_in():  # D-045
-    retry = RESEARCHER.build_brief("goal", ["orders.json"], feedback="- V3: F1's excerpt does not appear",
-                                   previous=HAND_IN)
-    assert "- V3: F1's excerpt does not appear" in retry
-    previous = retry.split("Your previous hand-in:\n", 1)[1]
-    assert json.loads(previous) == HAND_IN
+    previous = {"answer": "a", "findings": []}
+    retry = RESEARCHER.build_brief("q", "architect", "g", [], [], feedback="- V3: F1's excerpt", previous=previous)
+    assert "- V3: F1's excerpt" in retry
+    assert json.loads(retry.split("Your previous hand-in:\n", 1)[1]) == previous
 
 
-# ---------- Product analyst (D-046, D-047, D-049) ----------
-
-PRD_HAND_IN = {
-    "requirements": [{"id": "R1", "text": "'paid' also matches legacy 'P'", "cites": ["S1", "F1"], "rationale": "F1"}],
-    "open_questions": [{"id": "Q1", "text": "Does P mean paid?", "assumption": "Yes", "requirements": ["R1"]}],
-}
-
-
-def test_analyst_submit_matches_the_prd_artifact():
-    _same_shape(ANALYST.config.submit_definition["input_schema"], Prd)
-    assert Prd.model_validate(PRD_HAND_IN).open_questions[0].requirements == ["R1"]
-
-
-def test_analyst_has_no_tools_but_submit():  # D-046
-    assert ANALYST.tools == []
-
-
-def test_analyst_brief_is_the_accepted_research_as_json():  # D-049
-    research = Research.model_validate(HAND_IN)
-    brief = ANALYST.build_brief(research)
-    assert json.loads(brief.split("Accepted research:\n", 1)[1]) == HAND_IN
+def test_analyst_brief_has_the_task_the_input_names_and_the_ledger():
+    brief = ANALYST.build_brief("Filter orders", ["orders.json"], [])
+    assert "Filter orders" in brief and "- orders.json" in brief and "(none yet)" in brief
     assert "rejected" not in brief
 
 
-def test_analyst_retry_gets_the_feedback_and_its_rejected_prd():
-    retry = ANALYST.build_brief(Research.model_validate(HAND_IN), feedback="- V7: Q2 is not in the PRD's open questions",
-                                previous=PRD_HAND_IN)
-    assert "- V7: Q2 is not in the PRD's open questions" in retry
-    assert json.loads(retry.split("Your previous PRD:\n", 1)[1]) == PRD_HAND_IN
+def test_analyst_is_told_no_question_may_stay_unresolved():  # V7, D-052 (9)
+    assert "None may stay unresolved" in ANALYST.config.system_prompt
 
 
-# ---------- Architect (D-050) ----------
-
-
-def test_architect_submit_matches_the_spec_artifact():
-    from harness.artifacts import Spec
-    _same_shape(ARCHITECT.config.submit_definition["input_schema"], Spec)
-
-
-def test_architect_reads_existing_code_but_cannot_write_run_or_fetch():
-    assert ARCHITECT.tools == ["read_file", "list_files"]
-
-
-def test_architect_brief_has_the_task_prd_and_research_and_on_retry_its_spec():
-    research, prd = Research.model_validate(HAND_IN), Prd.model_validate(PRD_HAND_IN)
-    brief = ARCHITECT.build_brief("Implement filter_orders", prd, research)
-    assert "Implement filter_orders" in brief and '"R1"' in brief and '"F1"' in brief
-    assert "rejected" not in brief
-    retry = ARCHITECT.build_brief("goal", prd, research, feedback="- V8: no unit", previous={"units": []})
+def test_architect_brief_has_the_task_the_prd_and_the_ledger_and_on_retry_its_spec():
+    prd = Prd(goal="g", in_scope=[], out_of_scope=[], requirements=[], open_questions=[])
+    brief = ARCHITECT.build_brief("Implement filter_orders", prd, LEDGER)
+    assert "Implement filter_orders" in brief and '"goal": "g"' in brief and '"F1"' in brief
+    retry = ARCHITECT.build_brief("goal", prd, [], feedback="- V8: no unit", previous={"units": []})
     assert "- V8: no unit" in retry
     assert json.loads(retry.split("Your previous spec:\n", 1)[1]) == {"units": []}
+
+
+def test_unit_briefs_carry_the_ledger_only_when_given_one():
+    assert "Findings ledger" not in TEST_WRITER.build_brief("g", CRITERIA)
+    assert "Findings ledger" in IMPLEMENTER.build_brief("g", CRITERIA, ledger=LEDGER)

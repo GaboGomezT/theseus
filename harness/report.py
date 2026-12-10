@@ -100,6 +100,8 @@ def render_attempt(a: AttemptState, max_attempts: int, show_steps: bool) -> list
 
 def render_task(t: TaskState, max_attempts: int, show_steps: bool) -> list[str]:
     after = f" · after {', '.join(t.depends_on)}" if t.depends_on else ""
+    if t.parent:  # D-051: a delegated research call
+        after = f" · asked by {t.parent} (attempt {t.parent_attempt})"
     outcome = f": {t.final_reason}" if t.final_reason else ""
     lines = [f"{t.task_id} · {t.expert}{after} · {t.status.upper()}{outcome}"]
     if t.next_action:
@@ -139,6 +141,28 @@ def render_run(run: RunState, show_steps: bool = False) -> str:
                 lines += ["", f"  REVIEW GATE ({r.gate}): {r.decision.upper()} by {r.by}. {r.reason}"]
                 lines += [f"    to confirm: {q}" for q in r.to_confirm]
     return "\n".join(lines)
+
+
+# ---------- The task board (D-052 (2): planning is delegation) ----------
+
+
+def render_board(run: RunState) -> str:
+    """Every task the orchestrator created, who does it, what it waits on and where it stands.
+    Research sub-tasks are listed under the task that delegated them."""
+    lines = [f"# Task board · {run.run_id}", "", f"Run: **{run.status}**" + (f": {run.reason}" if run.reason else ""), "",
+             "| Task | Expert | Waits on | Status | Attempts | What |", "|---|---|---|---|---|---|"]
+
+    def row(t: TaskState, indent: str = "") -> str:
+        what = (t.goal if t.parent else f"{t.function} in {t.module}" if t.unit else "").replace("|", "\\|")
+        return (f"| {indent}{t.task_id} | {t.expert} | {', '.join(t.depends_on) or '-'} | {t.status} | "
+                f"{len(t.attempts)} | {what[:100]} |")
+
+    for t in run.tasks.values():
+        if t.parent:
+            continue
+        lines.append(row(t))
+        lines += [row(sub, "↳ ") for sub in run.tasks.values() if sub.parent == t.task_id]
+    return "\n".join(lines) + "\n"
 
 
 # ---------- One expert's log trail (D-031) ----------

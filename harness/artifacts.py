@@ -1,19 +1,20 @@
-"""The M3 artifacts and the rules that accept them (D-036, D-038, D-039, D-042, D-043, D-047, D-048).
+"""The M3 artifacts and the rules that accept them (D-038, D-039, D-043, D-047, D-050, D-052).
 
-Each upstream expert hands in a structured artifact through a strict `submit` (D-038):
-the researcher's findings and scope plan, the product analyst's requirements, the architect's
-units and criteria. IDs chain them, F → S → R → C: a scope item cites findings, a requirement
-cites in-scope items (or, if the analyst added it, findings), a criterion cites requirements.
+Each expert hands in a structured artifact through a strict `submit` (D-038):
+a researcher answers one delegated question with findings; the product analyst hands in the PRD;
+the architect hands in the spec. Findings from every accepted research call form the run's
+ledger, numbered run-wide (F1, F2, ...), and IDs chain the rest, F → S → R → C: a scope item cites
+findings, a requirement cites in-scope items or findings, a criterion cites requirements.
 The hand-in is the source of truth; Markdown is a view of it.
 
-Acceptance is deterministic (D-039, D-043):
+Acceptance is deterministic (D-039, D-043, D-052):
 - V1 IDs are unique and carry the right prefix (F, S, Q, R, U, C)
 - V2 every citation names an ID that exists upstream (a requirement may not cite out-of-scope items)
 - V3 a finding's excerpt appears word for word in the file, or the snapshot of the page, it cites
 - V4 units have valid, unique module and function names, and at least one criterion each
 - V5 every requirement is cited by at least one criterion
 - V6 every in-scope item is cited by at least one requirement
-- V7 every open question of the research reaches the PRD; an assumed answer is encoded by a requirement
+- V7 no question in the PRD is unresolved: each has a resolution and the requirements that encode it
 - V8 the spec has a unit with the public module and function the task names (D-050)
 Whether a citation is *faithful* is a judgment, left to the LLM auditor in M5.
 """
@@ -29,8 +30,11 @@ from harness.events import RunState, WebFetched
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+# ---------- Research: one delegated question (D-051, D-052) ----------
+
+
 class Source(BaseModel):
-    location: str  # an input file's name, or a URL the researcher fetched with fetch_url (D-040)
+    location: str  # an input file or existing-code path, or a URL the researcher fetched with fetch_url (D-040)
     excerpt: str   # quoted word for word from that file or page (V3)
 
     @property
@@ -39,58 +43,81 @@ class Source(BaseModel):
 
 
 class Finding(BaseModel):
-    id: str        # F1, F2, ...
+    id: str        # F1, F2, ... (local to one hand-in; the ledger renumbers them run-wide)
     text: str
     source: Source
+
+
+class ResearchAnswer(BaseModel):
+    """A researcher's hand-in: the answer to the question it was asked, and the evidence for it."""
+
+    answer: str    # says so if something couldn't be found
+    findings: list[Finding]
+
+
+class LedgerEntry(BaseModel):
+    """One finding in the run's ledger, with where it came from (D-052)."""
+
+    finding: Finding           # with its run-wide ID
+    task_id: str               # the research sub-task that found it, e.g. "T1.R2"
+    local_id: str              # its ID in that hand-in
+    question: str
+
+
+def ledger(run: RunState) -> list[LedgerEntry]:
+    """Every finding of every accepted research call, numbered run-wide in the order the calls were
+    made. Rebuilt from the log, so it survives a resume (D-029)."""
+    entries: list[LedgerEntry] = []
+    for task in run.tasks.values():
+        if task.expert != "researcher" or task.status != "accepted":
+            continue
+        a = next(a for a in task.attempts if a.audit and a.audit.verdict == "accept")
+        for f in ResearchAnswer.model_validate(a.submission).findings:
+            numbered = f.model_copy(update={"id": f"F{len(entries) + 1}"})
+            entries.append(LedgerEntry(finding=numbered, task_id=task.task_id, local_id=f.id, question=task.goal))
+    return entries
+
+
+def findings_of(run: RunState, task_id: str) -> list[Finding]:
+    """One research call's findings, with their ledger IDs: what the caller gets back."""
+    return [e.finding for e in ledger(run) if e.task_id == task_id]
+
+
+# ---------- PRD (D-043, D-047, D-052) ----------
 
 
 class ScopeItem(BaseModel):
     id: str        # S1, S2, ... unique across in_scope and out_of_scope
     text: str
-    cites: list[str]  # finding IDs, where they apply (may be empty)
-
-
-class Question(BaseModel):
-    id: str        # Q1, Q2, ... (D-048)
-    text: str
-
-
-class Plan(BaseModel):
-    """The scope plan the analyst builds the PRD on (D-042)."""
-
-    goal: str                     # the task, restated
-    in_scope: list[ScopeItem]     # each must be covered by a requirement (V6)
-    out_of_scope: list[ScopeItem]
-    open_questions: list[Question]  # what the inputs don't settle; each must reach the PRD (V7)
-
-
-class Research(BaseModel):
-    """The researcher's hand-in: what it found, and the plan the analyst builds on."""
-
-    findings: list[Finding]
-    plan: Plan
+    cites: list[str]  # ledger finding IDs, where they apply (may be empty)
 
 
 class Requirement(BaseModel):
     id: str        # R1, R2, ...
     text: str
-    cites: list[str]  # in-scope item IDs, or finding IDs for a requirement the analyst added (D-043)
+    cites: list[str]  # in-scope item IDs and ledger finding IDs
     rationale: str
 
 
 class PrdQuestion(BaseModel):
-    """An open question in the PRD: the analyst's assumption, if it had the context for one, goes to
-    the human reviewer for confirmation at the review gate (D-047)."""
+    """A question the analyst raised and resolved (V7). The human confirms or overturns the
+    resolution at the review gate (D-047); until M6 the gate approves it automatically."""
 
-    id: str                 # the research's Q ID, or a new one the analyst raised
+    id: str                  # Q1, Q2, ...
     text: str
-    assumption: str         # empty when the question is left open
-    requirements: list[str]  # R IDs that encode the assumption; empty when left open
+    resolution: str          # the answer: from research, or a stated assumption
+    requirements: list[str]  # R IDs that encode the resolution
 
 
 class Prd(BaseModel):
+    goal: str
+    in_scope: list[ScopeItem]     # each must be covered by a requirement (V6)
+    out_of_scope: list[ScopeItem]
     requirements: list[Requirement]
     open_questions: list[PrdQuestion]
+
+
+# ---------- Spec (D-037, D-038, D-050) ----------
 
 
 class SpecCriterion(BaseModel):
@@ -165,27 +192,21 @@ def web_snapshots(run: RunState, web_dir: Path) -> dict[str, list[Path]]:
     return found
 
 
-def audit_research(research: Research, input_files: list[Path], snapshots: dict[str, list[Path]]) -> AuditResult:
-    """V1–V3 on findings and the scope plan; V3: each excerpt is really in the file or page it cites.
+def audit_research(answer: ResearchAnswer, sources: dict[str, Path], snapshots: dict[str, list[Path]]) -> AuditResult:
+    """V1 and V3 on one research hand-in: each excerpt is really in the file or page it cites.
 
+    `sources` maps each readable file's name (as the researcher sees it) to the original;
     `snapshots` maps each URL fetched during the run to the stored text of that page (D-040):
     a web excerpt is checked against what the researcher read, never against the live site.
     """
-    plan = research.plan
-    scope = plan.in_scope + plan.out_of_scope
-    problems = (_check_ids([f.id for f in research.findings], "F") + _check_ids([i.id for i in scope], "S")
-                + _check_ids([q.id for q in plan.open_questions], "Q"))
-    if not research.findings:
-        problems.append("V1: no findings were handed in")
-    if not plan.in_scope:
-        problems.append("V1: the plan has nothing in scope")
-    problems += _check_cites(scope, {f.id for f in research.findings}, "findings", optional=True)
-    files = {p.name: p for p in input_files}
-    for f in research.findings:
+    problems = _check_ids([f.id for f in answer.findings], "F")
+    if not answer.answer.strip():
+        problems.append("V1: the answer is empty")
+    for f in answer.findings:
         where = f.source.location
-        texts = snapshots.get(where, []) if f.source.is_web else [files[where]] if where in files else []
+        texts = snapshots.get(where, []) if f.source.is_web else [sources[where]] if where in sources else []
         if not texts:
-            missing = "was not fetched during this run" if f.source.is_web else "is not an input file"
+            missing = "was not fetched during this run" if f.source.is_web else "is not a file you can read"
             problems.append(f"V3: {f.id} cites {where!r}, which {missing}")
         elif not f.source.excerpt.strip():
             problems.append(f"V3: {f.id} has an empty excerpt")
@@ -194,33 +215,33 @@ def audit_research(research: Research, input_files: list[Path], snapshots: dict[
     return _result(problems, "research")
 
 
-def audit_prd(prd: Prd, research: Research) -> AuditResult:
-    """V1, V2, V6 and V7: requirements have valid IDs, cite in-scope items or findings, and cover the
-    scope; every open question is carried forward, and an assumed answer is encoded by a requirement."""
-    problems = _check_ids([r.id for r in prd.requirements], "R") + _check_ids([q.id for q in prd.open_questions], "Q")
+def audit_prd(prd: Prd, findings: list[Finding]) -> AuditResult:
+    """V1, V2, V6 and V7 on the PRD, against the run's ledger of findings."""
+    scope = prd.in_scope + prd.out_of_scope
+    problems = (_check_ids([i.id for i in scope], "S") + _check_ids([r.id for r in prd.requirements], "R")
+                + _check_ids([q.id for q in prd.open_questions], "Q"))
+    if not prd.in_scope:
+        problems.append("V1: nothing is in scope")
     if not prd.requirements:
         problems.append("V1: no requirements were handed in")
-    in_scope = {i.id for i in research.plan.in_scope}
-    problems += _check_cites(prd.requirements, in_scope | {f.id for f in research.findings},
-                             "in-scope items or findings")
+    known_findings = {f.id for f in findings}
+    problems += _check_cites(scope, known_findings, "findings", optional=True)
+    in_scope = {i.id for i in prd.in_scope}
+    problems += _check_cites(prd.requirements, in_scope | known_findings, "in-scope items or findings")
 
-    # V6: nothing in scope disappears between the plan and the PRD
+    # V6: nothing in scope is left without a requirement
     cited = {c for r in prd.requirements for c in r.cites}
-    for item in research.plan.in_scope:
+    for item in prd.in_scope:
         if item.id not in cited:
             problems.append(f"V6: {item.id} is not covered by any requirement ({item.text})")
 
-    # V7: no open question disappears, and an assumption is written down as a requirement (D-047, D-048)
-    carried = {q.id for q in prd.open_questions}
-    for q in research.plan.open_questions:
-        if q.id not in carried:
-            problems.append(f"V7: {q.id} is not in the PRD's open questions ({q.text})")
+    # V7: no question reaches the architect unresolved, and each resolution is written down as requirements
     requirements = {r.id for r in prd.requirements}
     for q in prd.open_questions:
-        if q.assumption.strip() and not q.requirements:
-            problems.append(f"V7: {q.id} assumes an answer, but no requirement encodes it")
-        if not q.assumption.strip() and q.requirements:
-            problems.append(f"V7: {q.id} is left open, so it should list no requirements")
+        if not q.resolution.strip():
+            problems.append(f"V7: {q.id} is unresolved: research it or state an assumption ({q.text})")
+        elif not q.requirements:
+            problems.append(f"V7: {q.id} is resolved, but no requirement encodes the resolution")
         for r in q.requirements:
             if r not in requirements:
                 problems.append(f"V7: {q.id} lists {r}, which is not in the PRD")
@@ -272,14 +293,15 @@ def _cites(ids: list[str]) -> str:
     return f" [{', '.join(ids)}]" if ids else ""
 
 
-def render_plan(research: Research) -> str:
-    p = research.plan
-    lines = ["# Plan", "", f"**Goal:** {p.goal}", "", "## In scope"]
-    lines += [f"- **{i.id}** {i.text}{_cites(i.cites)}" for i in p.in_scope]
-    lines += ["", "## Out of scope"] + [f"- **{i.id}** {i.text}{_cites(i.cites)}" for i in p.out_of_scope]
-    lines += ["", "## Open questions"] + [f"- **{q.id}** {q.text}" for q in p.open_questions]
-    lines += ["", "## Findings"]
-    for f in research.findings:
+def render_research(entries: list[LedgerEntry]) -> str:
+    """The run's findings ledger: every verified fact, the call that found it, and its quote."""
+    lines = ["# Research ledger"]
+    question = None
+    for e in entries:
+        if e.question != question:
+            question = e.question
+            lines += ["", f"## {e.task_id}: {question}"]
+        f = e.finding
         lines += [f"- **{f.id}** {f.text}", f"  > {f.source.excerpt}", f"  — {f.source.location}"]
     return "\n".join(lines) + "\n"
 
@@ -288,13 +310,15 @@ def render_prd(prd: Prd, review: str | None = None) -> str:
     lines = ["# PRD (draft)", ""]
     if review:
         lines += [f"*{review}*", ""]
-    lines.append("## Requirements")
+    lines += [f"**Goal:** {prd.goal}", "", "## In scope"]
+    lines += [f"- **{i.id}** {i.text}{_cites(i.cites)}" for i in prd.in_scope]
+    lines += ["", "## Out of scope"] + [f"- **{i.id}** {i.text}{_cites(i.cites)}" for i in prd.out_of_scope]
+    lines += ["", "## Requirements"]
     for r in prd.requirements:
         lines += [f"- **{r.id}** {r.text}{_cites(r.cites)}", f"  - why: {r.rationale}"]
-    lines += ["", "## Open questions (for the reviewer to confirm)"]
+    lines += ["", "## Questions resolved (for the reviewer to confirm)"]
     for q in prd.open_questions:
-        answer = f"assumed: {q.assumption}{_cites(q.requirements)}" if q.assumption.strip() else "left open"
-        lines += [f"- **{q.id}** {q.text}", f"  - {answer}"]
+        lines += [f"- **{q.id}** {q.text}", f"  - resolved: {q.resolution}{_cites(q.requirements)}"]
     return "\n".join(lines) + "\n"
 
 

@@ -86,6 +86,8 @@ class TaskCreated(EventBase):
     unit: str | None = None      # M3: the spec unit this task builds (D-037), e.g. "U1"
     module: str | None = None    # its module file, e.g. "filter_orders.py"
     function: str | None = None  # its public function
+    parent: str | None = None    # D-051: a research sub-task's caller, e.g. "T1"
+    parent_attempt: int | None = None  # the caller's attempt that delegated it
 
 
 class ReviewDecided(EventBase):
@@ -141,7 +143,8 @@ class AttemptEnded(EventBase):
     attempt: int
     # D-004, D-028: api_unavailable = retries ran out; api_rejected = the API refused the request.
     # interrupted = the process died mid-attempt, logged by resume (D-029).
-    ended_by: Literal["submitted", "turn_limit", "timeout", "interrupted", "api_unavailable", "api_rejected"]
+    ended_by: Literal["submitted", "turn_limit", "timeout", "interrupted", "api_unavailable", "api_rejected",
+                      "research_interrupted"]
     turns_used: int
     elapsed_s: float
     output_ref: str | None = None  # where the produced work is, e.g. "workspace/api.py"
@@ -362,7 +365,7 @@ class ReplayError(Exception):
 
 
 # D-034: attempts cut short by something outside the expert's work don't count toward the limit.
-UNCHARGED = {"api_unavailable", "api_rejected", "harness_error"}
+UNCHARGED = {"api_unavailable", "api_rejected", "harness_error", "research_interrupted"}  # D-052 (10)
 
 
 class AttemptState(BaseModel):
@@ -413,6 +416,8 @@ class TaskState(BaseModel):
     unit: str | None = None
     module: str | None = None
     function: str | None = None
+    parent: str | None = None
+    parent_attempt: int | None = None
     status: Literal["pending", "running", "accepted", "stopped"] = "pending"
     attempts: list[AttemptState] = []
     final_reason: str | None = None
@@ -483,6 +488,7 @@ def replay(events: list[Event]) -> RunState:
                     task_id=e.task_id, expert=e.expert, goal=e.goal,
                     criteria=e.criteria, depends_on=e.depends_on,
                     unit=e.unit, module=e.module, function=e.function,
+                    parent=e.parent, parent_attempt=e.parent_attempt,
                 )
             case ReviewDecided():
                 task(e.task_id)

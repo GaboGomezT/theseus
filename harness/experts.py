@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from harness.agent_loop import ExpertConfig
-from harness.artifacts import Prd, Research
+from harness.artifacts import Prd
 from harness.events import Criterion
 
 
@@ -61,87 +61,84 @@ def _ids(description: str) -> dict:
     return {"type": "array", "items": {"type": "string"}, "description": description}
 
 
-# ---------- Researcher (D-036, D-038, D-040, D-042, D-044, D-045, D-048) ----------
+# ---------- Research, the delegated service every expert can call (D-051, D-052) ----------
 
-RESEARCH_SEARCH_CAP = 5  # D-044: web searches per attempt
+RESEARCH_SEARCH_CAP = 5     # D-044: web searches per researcher attempt
+RESEARCH_CALLS_PER_ATTEMPT = 5  # D-052 (7): research calls per caller attempt
 
-RESEARCHER_PROMPT = """You are the researcher in a team that builds software.
-You study the task's input files (and the web, when the task needs it) and hand in two things:
-findings, the facts the team will build on, and a scope plan, what will and won't be built.
-The product analyst turns your scope into requirements; nobody else reads the sources again,
-so a fact you don't record is lost to the team.
-
-Findings:
-- Number them F1, F2, ... Each states one fact and cites its source: the input file name, or the
-  URL you read with fetch_url, plus an excerpt copied word for word from it.
-- Record exact names and values as they appear in the files (field names, codes, formats),
-  especially anything a reader would not expect. Quote them; never paraphrase an excerpt.
-- Search results are only leads. To cite a web page, read it with fetch_url and quote the text
-  it returned. A page you didn't fetch can't be cited.
-
-Scope plan:
-- goal: the task in one or two sentences.
-- in_scope: what will be built, numbered S1, S2, ... Each cites the findings it rests on.
-- out_of_scope: what won't be built, numbered on from the in-scope items (S IDs are unique across
-  both lists), so the team knows it was left out on purpose.
-- open_questions: what you could not settle from the sources, numbered Q1, Q2, ... Each one is
-  carried into the PRD and put to a human reviewer, so ask what the team really needs to know.
-
-Rules:
-- Always work through your tools. Read the input files with read_file; don't guess their contents.
-- An audit checks your hand-in mechanically: unique IDs, citations that exist, and excerpts that
-  appear word for word in the cited source. If it rejects you, you get its feedback and your
-  previous hand-in: fix what it names and keep what was right.
-- When you're done, finish by calling submit with your findings and plan."""
+RESEARCH_TOOL = {
+    "name": "research",
+    "description": (
+        "Ask a researcher a question about the task's input files, the project's existing code, or the web. "
+        "It answers with findings: facts quoted word for word from their source, checked by an audit and added "
+        "to the run's findings ledger (F1, F2, ...), which you can cite. Ask one focused question per call. "
+        f"Up to {RESEARCH_CALLS_PER_ATTEMPT} calls per attempt; don't ask what the ledger already answers."
+    ),
+    "strict": True,
+    "input_schema": {
+        "type": "object",
+        "properties": {"question": {"type": "string", "description": "One focused question."}},
+        "required": ["question"],
+        "additionalProperties": False,
+    },
+}
 
 
-def build_researcher_brief(
-    goal: str,
-    input_files: list[str],
-    search_cap: int = RESEARCH_SEARCH_CAP,
-    feedback: str | None = None,
-    previous: dict | None = None,
-) -> str:
-    """D-045: input file names, not contents; on a retry, the feedback plus the rejected hand-in."""
-    files = "\n".join(f"- {name}" for name in input_files) or "- (none)"
-    brief = (f"Research this task and hand in findings and a scope plan.\n\nTask:\n{goal}\n\n"
-             f"Input files in your workspace:\n{files}\n\n"
-             f"You may run up to {search_cap} web searches in this attempt.")
-    if feedback:
-        brief += f"\n\nYour previous hand-in was rejected by the audit:\n{feedback}"
+def _ledger_section(ledger: list[dict] | None) -> str:
+    """D-052 (8): the findings so far, so a brief never asks again for what the run already knows."""
+    if ledger is None:
+        return ""
+    body = json.dumps(ledger, indent=2, ensure_ascii=False) if ledger else "(none yet)"
+    return (f"\n\nFindings ledger so far (cite these IDs; call research for anything else you need):\n{body}")
+
+
+def _retry_section(what: str, feedback: str | None, previous: dict | None) -> str:
+    """D-045, D-049, D-050: the audit's feedback plus the rejected hand-in."""
+    text = f"\n\nYour previous {what} was rejected by the audit:\n{feedback}" if feedback else ""
     if previous is not None:
-        brief += f"\n\nYour previous hand-in:\n{json.dumps(previous, indent=2, ensure_ascii=False)}"
-    return brief
+        text += f"\n\nYour previous {what}:\n{json.dumps(previous, indent=2, ensure_ascii=False)}"
+    return text
+
+
+RESEARCHER_PROMPT = """You are a researcher in a team that builds software. Another expert in the
+team has delegated a question to you. You answer it from the task's input files, the project's
+existing code (if any) and the web, and you back every fact with a quote.
+
+- Read files with read_file and list_files. Search the web with web_search; search results are only
+  leads: to cite a page, read it with fetch_url and quote the text it returned.
+- Hand in a short answer and your findings, numbered F1, F2, ... in this hand-in. Each states one fact
+  and cites its source (the file path as you see it, or the URL you fetched) with an excerpt copied
+  word for word. Record exact names and values (field names, codes, formats), especially surprising ones.
+- If you can't find something, say so in the answer. Never guess a fact.
+- An audit checks every excerpt against its source. If it rejects you, you get its feedback and your
+  previous hand-in: fix what it names and keep what was right.
+- Always work through your tools. Finish by calling submit with your answer and findings."""
+
+
+def build_researcher_brief(question: str, asked_by: str, goal: str, files: list[str], ledger: list[dict],
+                           search_cap: int = RESEARCH_SEARCH_CAP, feedback: str | None = None,
+                           previous: dict | None = None) -> str:
+    listed = "\n".join(f"- {name}" for name in files) or "- (none)"
+    return (f"The {asked_by} asks:\n{question}\n\nThe overall task, for context:\n{goal}\n\n"
+            f"Files in your workspace:\n{listed}\n\nYou may run up to {search_cap} web searches in this attempt."
+            + _ledger_section(ledger) + _retry_section("hand-in", feedback, previous))
 
 
 _SOURCE = _strict_object({
-    "location": _text("The input file name, or the URL you read with fetch_url."),
+    "location": _text("The file path as you see it, or the URL you read with fetch_url."),
     "excerpt": _text("Text copied word for word from that source."),
-})
-_SCOPE_ITEM = _strict_object({
-    "id": _text("S1, S2, ... unique across in_scope and out_of_scope."),
-    "text": _text("What will (or won't) be built."),
-    "cites": _ids("IDs of the findings it rests on, e.g. [\"F1\"]. May be empty."),
 })
 RESEARCH_SUBMIT = {
     "name": "submit",
-    "description": "Hand in your findings and scope plan. Ends your attempt.",
-    "strict": True,  # D-021: the API guarantees the hand-in parses as `Research` (D-038, D-042)
+    "description": "Hand in your answer and findings. Ends your attempt.",
+    "strict": True,  # D-021: the API guarantees the hand-in parses as `ResearchAnswer`
     "input_schema": _strict_object({
+        "answer": _text("A short answer to the question; say so if something couldn't be found."),
         "findings": {"type": "array", "items": _strict_object({
-            "id": _text("F1, F2, ..."),
+            "id": _text("F1, F2, ... in this hand-in."),
             "text": _text("The fact, in your words."),
             "source": _SOURCE,
         })},
-        "plan": _strict_object({
-            "goal": _text("The task in one or two sentences."),
-            "in_scope": {"type": "array", "items": _SCOPE_ITEM},
-            "out_of_scope": {"type": "array", "items": _SCOPE_ITEM},
-            "open_questions": {"type": "array", "items": _strict_object({
-                "id": _text("Q1, Q2, ..."),
-                "text": _text("A question the sources don't settle."),
-            })},
-        }),
     }),
 }
 
@@ -157,80 +154,74 @@ RESEARCHER = Expert(
 )
 
 
-# ---------- Product analyst (D-036, D-043, D-046, D-047, D-048, D-049) ----------
+# ---------- Product analyst (D-043, D-047, D-052) ----------
 
 ANALYST_PROMPT = """You are the product analyst in a team that builds software.
-You turn the researcher's accepted research into a draft PRD: the requirements the product must
-meet, and the open questions a human reviewer must confirm. The architect builds the spec from
+You turn the user's task into a draft PRD: the goal, what is in and out of scope, the requirements
+the product must meet, and the questions you had to resolve. The architect builds the spec from
 your PRD alone, so a requirement you leave out will not be built.
 
-You get the research as JSON: findings (F1, F2, ...), each quoting its source; a scope plan with
-in-scope and out-of-scope items (S1, S2, ...); and open questions (Q1, Q2, ...). It is all you
-see: you can't read the sources yourself, so rely on the findings.
+You can't read the task's files or the web yourself: call research(question) to learn about them.
+Every fact you rely on must be a finding in the ledger (F1, F2, ...).
 
-Requirements:
-- Number them R1, R2, ... Each states one thing the product must do, testably and precisely,
-  using the exact names and values the findings quote.
-- Each cites what it rests on: the in-scope items it covers, and findings where it adds something
-  the scope doesn't say. Never cite an out-of-scope item.
-- Every in-scope item must be covered by at least one requirement.
-- Give each a short rationale: why it is needed, in terms of the findings.
-
-Open questions:
-- Carry every question from the research into the PRD, keeping its ID. You may add new ones,
-  numbered on after the research's.
-- If the findings give you enough context, write down your assumption and the requirements that
-  encode it. Otherwise leave the assumption empty and list no requirements.
-- Either way, the question goes to a human reviewer for confirmation, so make the assumption
-  plain enough to confirm or overturn.
-
-Rules:
-- An audit checks your PRD mechanically: unique IDs, citations that exist and are in scope,
-  every in-scope item covered, every research question carried. If it rejects you, you get its
-  feedback and your previous PRD: fix what it names and keep what was right.
-- You have no tools but submit. Finish by calling submit with your requirements and open questions."""
+- goal: the task in one or two sentences.
+- in_scope and out_of_scope: items S1, S2, ... (unique across both lists), citing the findings they rest on.
+- requirements: R1, R2, ... Each states one testable thing the product must do, using the exact names
+  and values the findings quote, cites the in-scope items it covers and the findings it rests on, and
+  gives a short rationale. Every in-scope item needs at least one requirement. Never cite out-of-scope items.
+- open_questions: Q1, Q2, ... every question you had to settle. None may stay unresolved: research it
+  first; if research can't settle it, state the assumption you build on. List the requirements that
+  encode each resolution. A human reviewer will confirm or overturn them, so make them plain.
+- An audit checks your PRD mechanically. If it rejects you, you get its feedback and your previous PRD:
+  fix what it names and keep what was right.
+- Finish by calling submit with your PRD."""
 
 
-def build_analyst_brief(research: Research, feedback: str | None = None, previous: dict | None = None) -> str:
-    """D-049: the accepted research as JSON; on a retry, the feedback plus the rejected PRD."""
-    brief = ("Write the draft PRD for this research.\n\nAccepted research:\n"
-             + json.dumps(research.model_dump(), indent=2, ensure_ascii=False))
-    if feedback:
-        brief += f"\n\nYour previous PRD was rejected by the audit:\n{feedback}"
-    if previous is not None:
-        brief += f"\n\nYour previous PRD:\n{json.dumps(previous, indent=2, ensure_ascii=False)}"
-    return brief
+def build_analyst_brief(goal: str, files: list[str], ledger: list[dict], feedback: str | None = None,
+                        previous: dict | None = None) -> str:
+    listed = "\n".join(f"- {name}" for name in files) or "- (none)"
+    return (f"Write the draft PRD for this task.\n\nTask:\n{goal}\n\n"
+            f"Input files (a researcher can read them for you):\n{listed}"
+            + _ledger_section(ledger) + _retry_section("PRD", feedback, previous))
 
 
+_SCOPE_ITEM = _strict_object({
+    "id": _text("S1, S2, ... unique across in_scope and out_of_scope."),
+    "text": _text("What will (or won't) be built."),
+    "cites": _ids("IDs of the ledger findings it rests on. May be empty."),
+})
 PRD_SUBMIT = {
     "name": "submit",
     "description": "Hand in your draft PRD. Ends your attempt.",
     "strict": True,  # D-021: the API guarantees the hand-in parses as `Prd`
     "input_schema": _strict_object({
+        "goal": _text("The task in one or two sentences."),
+        "in_scope": {"type": "array", "items": _SCOPE_ITEM},
+        "out_of_scope": {"type": "array", "items": _SCOPE_ITEM},
         "requirements": {"type": "array", "items": _strict_object({
             "id": _text("R1, R2, ..."),
             "text": _text("One thing the product must do, testably."),
-            "cites": _ids("In-scope item IDs it covers, and finding IDs it rests on, e.g. [\"S1\", \"F3\"]."),
+            "cites": _ids("In-scope item IDs it covers and ledger finding IDs it rests on, e.g. [\"S1\", \"F3\"]."),
             "rationale": _text("Why it is needed, in terms of the findings."),
         })},
         "open_questions": {"type": "array", "items": _strict_object({
-            "id": _text("The research's Q ID, or a new one numbered after them."),
-            "text": _text("The question."),
-            "assumption": _text("Your assumed answer, or empty if the findings don't give enough context."),
-            "requirements": _ids("IDs of the requirements that encode the assumption; empty if none."),
+            "id": _text("Q1, Q2, ..."),
+            "text": _text("The question you had to settle."),
+            "resolution": _text("Its answer, from research, or the assumption you build on. Never empty."),
+            "requirements": _ids("IDs of the requirements that encode the resolution."),
         })},
     }),
 }
 
 ANALYST = Expert(
     role="product_analyst",
-    tools=[],  # D-046: only the research, in the brief
+    tools=[],  # D-052: only research, delegated
     config=ExpertConfig(system_prompt=ANALYST_PROMPT, submit_definition=PRD_SUBMIT),
     build_brief=build_analyst_brief,
 )
 
 
-# ---------- Architect (D-036, D-037, D-038, D-050) ----------
+# ---------- Architect (D-037, D-038, D-050, D-052) ----------
 
 ARCHITECT_PROMPT = """You are the architect in a team that builds software.
 You turn the approved PRD into a spec: units of work, each a Python module with one public
@@ -238,11 +229,8 @@ function, and the acceptance criteria each unit must meet. Every unit goes to it
 and implementer, who see only that unit's interface and criteria, never the PRD or each other's
 work. So each criterion must be precise enough to test on its own.
 
-You get the task, the approved PRD (requirements R1, R2, ... and open questions with the
-assumptions to build on) and the research it rests on (findings F1, F2, ... quoting the sources),
-as JSON. Your workspace holds a read-only copy of the project's existing code, if there is any:
-use list_files and read_file to fit the spec to it. You never see the task's input files; their
-facts are in the findings.
+You get the task, the approved PRD and the findings ledger. You can't read files or the web
+yourself: call research(question) for anything else, such as the existing code or best practices.
 
 Units:
 - Number them U1, U2, ... Each has a module name (a valid Python name, no .py, unique per unit),
@@ -255,7 +243,7 @@ Criteria:
 - Number them C1, C2, ... across the whole spec. Each states one testable behaviour, with the
   exact names and values from the findings (field names, codes, expected results).
 - Each cites the requirements it verifies. Every requirement must be verified by at least one
-  criterion. Build on the PRD's assumptions as written.
+  criterion. Build on the PRD's resolutions as written.
 
 Rules:
 - An audit checks your spec mechanically: unique IDs, valid names, citations that exist, every
@@ -264,17 +252,11 @@ Rules:
 - Finish by calling submit with your units."""
 
 
-def build_architect_brief(goal: str, prd: Prd, research: Research, feedback: str | None = None,
+def build_architect_brief(goal: str, prd: Prd, ledger: list[dict], feedback: str | None = None,
                           previous: dict | None = None) -> str:
-    """D-050: the task, the approved PRD and the research as JSON; on a retry, feedback plus the rejected spec."""
-    brief = (f"Write the spec for this task.\n\nTask:\n{goal}\n\n"
-             f"Approved PRD:\n{json.dumps(prd.model_dump(), indent=2, ensure_ascii=False)}\n\n"
-             f"Research it rests on:\n{json.dumps(research.model_dump(), indent=2, ensure_ascii=False)}")
-    if feedback:
-        brief += f"\n\nYour previous spec was rejected by the audit:\n{feedback}"
-    if previous is not None:
-        brief += f"\n\nYour previous spec:\n{json.dumps(previous, indent=2, ensure_ascii=False)}"
-    return brief
+    return (f"Write the spec for this task.\n\nTask:\n{goal}\n\n"
+            f"Approved PRD:\n{json.dumps(prd.model_dump(), indent=2, ensure_ascii=False)}"
+            + _ledger_section(ledger) + _retry_section("spec", feedback, previous))
 
 
 SPEC_SUBMIT = {
@@ -298,7 +280,7 @@ SPEC_SUBMIT = {
 
 ARCHITECT = Expert(
     role="architect",
-    tools=["read_file", "list_files"],  # read-only, on the existing code only (D-050)
+    tools=[],  # D-052 (6): the existing code is read through research
     config=ExpertConfig(system_prompt=ARCHITECT_PROMPT, submit_definition=SPEC_SUBMIT),
     build_brief=build_architect_brief,
 )
@@ -326,8 +308,10 @@ Rules:
   calling submit with the file name."""
 
 
-def build_test_writer_brief(goal: str, criteria: list[Criterion], feedback: str | None = None) -> str:
+def build_test_writer_brief(goal: str, criteria: list[Criterion], feedback: str | None = None,
+                            ledger: list[dict] | None = None) -> str:
     brief = f"Write pytest tests for this task.\n\nTask:\n{goal}\n\nAcceptance criteria:\n{_criteria_lines(criteria)}"
+    brief += _ledger_section(ledger)
     if feedback:
         brief += f"\n\nYour previous test suite was rejected by the audit:\n{feedback}"
     return brief
@@ -361,8 +345,10 @@ Rules:
   list their IDs in conflicting_criteria, and explain why in the summary. Otherwise leave it empty."""
 
 
-def build_implementer_brief(goal: str, criteria: list[Criterion], feedback: str | None = None) -> str:
+def build_implementer_brief(goal: str, criteria: list[Criterion], feedback: str | None = None,
+                            ledger: list[dict] | None = None) -> str:
     brief = f"Implement this task.\n\nTask:\n{goal}\n\nAcceptance criteria:\n{_criteria_lines(criteria)}"
+    brief += _ledger_section(ledger)
     if feedback:
         brief += f"\n\nFEEDBACK FROM THE AUDIT of your previous attempt (your code is still in your workspace):\n{feedback}"
     return brief

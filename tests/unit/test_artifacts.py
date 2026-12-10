@@ -1,10 +1,11 @@
-"""Accepting the researcher's, analyst's and architect's hand-ins with rules V1–V7 (D-039, D-043, D-048). No model."""
+"""Accepting research answers, the PRD and the spec with rules V1–V8 (D-039, D-043, D-050, D-052). No model."""
 
 import pytest
 
+from harness import events as ev
 from harness.artifacts import (
-    Finding, Plan, Prd, PrdQuestion, Question, Requirement, Research, ScopeItem, Source, Spec, SpecCriterion, Unit,
-    audit_prd, audit_research, audit_spec,
+    Finding, Prd, PrdQuestion, Requirement, ResearchAnswer, ScopeItem, Source, Spec, SpecCriterion, Unit,
+    audit_prd, audit_research, audit_spec, findings_of, ledger, render_prd, render_research,
 )
 
 ORDERS = '[{"id": 1, "status": "P", "created_at": "2026-01-01"}]'
@@ -17,30 +18,37 @@ def orders(tmp_path):
     return path
 
 
-def scope(id="S1", cites=("F1",)) -> ScopeItem:
-    return ScopeItem(id=id, text="filter orders by status", cites=list(cites))
-
-
-def research(*findings: Finding, in_scope=None, out_of_scope=(), questions=()) -> Research:
-    plan = Plan(goal="Filter orders.", in_scope=[scope()] if in_scope is None else list(in_scope),
-                out_of_scope=list(out_of_scope), open_questions=[Question(id=q, text="what does P mean?") for q in questions])
-    return Research(findings=list(findings), plan=plan)
+@pytest.fixture
+def sources(orders):
+    return {"orders.json": orders}
 
 
 def finding(id="F1", location="orders.json", excerpt='"status": "P"') -> Finding:
     return Finding(id=id, text="legacy status code P", source=Source(location=location, excerpt=excerpt))
 
 
-def prd(*reqs: Requirement, questions=()) -> Prd:
-    return Prd(requirements=list(reqs), open_questions=list(questions))
+def research(*findings: Finding, answer="Some orders use the legacy code P.") -> ResearchAnswer:
+    return ResearchAnswer(answer=answer, findings=list(findings))
 
 
-def question(id="Q1", assumption="P means paid", requirements=("R1",)) -> PrdQuestion:
-    return PrdQuestion(id=id, text="what does P mean?", assumption=assumption, requirements=list(requirements))
+def scope(id="S1", cites=("F1",)) -> ScopeItem:
+    return ScopeItem(id=id, text="filter orders by status", cites=list(cites))
 
 
 def req(id="R1", cites=("S1",)) -> Requirement:
     return Requirement(id=id, text="paid matches legacy P", cites=list(cites), rationale="orders use code P")
+
+
+def question(id="Q1", resolution="P means paid", requirements=("R1",)) -> PrdQuestion:
+    return PrdQuestion(id=id, text="what does P mean?", resolution=resolution, requirements=list(requirements))
+
+
+def prd(*reqs: Requirement, questions=(), in_scope=None, out_of_scope=()) -> Prd:
+    return Prd(goal="Filter orders.", in_scope=[scope()] if in_scope is None else list(in_scope),
+               out_of_scope=list(out_of_scope), requirements=list(reqs), open_questions=list(questions))
+
+
+LEDGER = [finding()]  # the run's findings so far, with run-wide IDs
 
 
 def unit(id="U1", module="orders_api", function="filter_orders", criteria=None) -> Unit:
@@ -49,34 +57,41 @@ def unit(id="U1", module="orders_api", function="filter_orders", criteria=None) 
     return Unit(id=id, module=module, function=function, signature="(status: str) -> list[dict]", criteria=criteria)
 
 
-# ---------- Research: V1, V3 ----------
+# ---------- Research answers: V1, V3 ----------
 
 
-def test_research_with_real_excerpt_is_accepted(orders):
-    result = audit_research(research(finding()), [orders], {})
-    assert result.verdict == "accept"
+def test_research_with_real_excerpt_is_accepted(sources):
+    assert audit_research(research(finding()), sources, {}).verdict == "accept"
 
 
-def test_excerpt_not_in_file_is_rejected(orders):
-    result = audit_research(research(finding(excerpt='"state": "PAID"')), [orders], {})
+def test_excerpt_not_in_file_is_rejected(sources):
+    result = audit_research(research(finding(excerpt='"state": "PAID"')), sources, {})
     assert result.verdict == "reject"
     assert any(e.startswith("V3:") and "word for word" in e for e in result.evidence)
     assert "F1" in result.feedback
 
 
-def test_source_must_be_an_input_file(orders):
-    result = audit_research(research(finding(location="secrets.txt")), [orders], {})
-    assert any("not an input file" in e for e in result.evidence)
+def test_source_must_be_a_file_the_researcher_can_read(sources):
+    result = audit_research(research(finding(location="secrets.txt")), sources, {})
+    assert "V3: F1 cites 'secrets.txt', which is not a file you can read" in result.evidence
 
 
-def test_duplicate_and_malformed_finding_ids(orders):
-    result = audit_research(research(finding("F1"), finding("F1"), finding("X2")), [orders], {})
+def test_existing_code_can_be_quoted(tmp_path):  # D-052 (6): research covers the existing code
+    code = tmp_path / "legacy.py"
+    code.write_text("STATUS_ALIASES = {'P': 'paid'}\n")
+    answer = research(finding(location="src/legacy.py", excerpt="STATUS_ALIASES = {'P': 'paid'}"))
+    assert audit_research(answer, {"src/legacy.py": code}, {}).verdict == "accept"
+
+
+def test_duplicate_and_malformed_finding_ids(sources):
+    result = audit_research(research(finding("F1"), finding("F1"), finding("X2")), sources, {})
     assert "V1: F1 is used more than once" in result.evidence
     assert any("'X2' is not a valid F ID" in e for e in result.evidence)
 
 
-def test_no_findings_is_rejected(orders):
-    assert audit_research(research(), [orders], {}).verdict == "reject"
+def test_an_answer_that_found_nothing_is_accepted_if_it_says_so(sources):  # D-052 (4)
+    assert audit_research(research(answer="The files don't say what P means."), sources, {}).verdict == "accept"
+    assert "V1: the answer is empty" in audit_research(research(answer=" "), sources, {}).evidence
 
 
 URL = "https://example.com/legacy-codes"
@@ -90,70 +105,134 @@ def snapshot(tmp_path):
     return {URL: [path]}
 
 
-def test_web_excerpt_in_snapshot_is_accepted(orders, snapshot):
-    result = audit_research(research(finding(location=URL, excerpt="code P means paid")), [orders], snapshot)
+def test_web_excerpt_in_snapshot_is_accepted(sources, snapshot):
+    result = audit_research(research(finding(location=URL, excerpt="code P means paid")), sources, snapshot)
     assert result.verdict == "accept"
 
 
-def test_web_excerpt_not_in_snapshot_is_rejected(orders, snapshot):
-    result = audit_research(research(finding(location=URL, excerpt="P means pending")), [orders], snapshot)
+def test_web_excerpt_not_in_snapshot_is_rejected(sources, snapshot):
+    result = audit_research(research(finding(location=URL, excerpt="P means pending")), sources, snapshot)
     assert f"V3: F1's excerpt does not appear word for word in {URL}" in result.evidence
 
 
-def test_url_never_fetched_is_rejected(orders, snapshot):
+def test_url_never_fetched_is_rejected(sources, snapshot):
     other = "https://example.com/never-read"
-    result = audit_research(research(finding(location=other, excerpt="anything")), [orders], snapshot)
+    result = audit_research(research(finding(location=other, excerpt="anything")), sources, snapshot)
     assert f"V3: F1 cites '{other}', which was not fetched during this run" in result.evidence
 
 
-def test_scope_items_cite_real_findings_but_may_cite_none(orders):
-    plan_ok = research(finding(), in_scope=[scope(cites=[])], out_of_scope=[scope("S2", cites=["F1"])])
-    assert audit_research(plan_ok, [orders], {}).verdict == "accept"
-    bad = research(finding(), in_scope=[scope(cites=["F7"])])
-    assert "V2: S1 cites F7, which is not in the findings" in audit_research(bad, [orders], {}).evidence
+# ---------- The run's findings ledger (D-052 (5)) ----------
 
 
-def test_scope_ids_are_unique_across_in_and_out_of_scope(orders):
-    result = audit_research(research(finding(), out_of_scope=[scope("S1")]), [orders], {})
-    assert "V1: S1 is used more than once" in result.evidence
+def accepted_research(task_id, question, findings, parent="T1"):
+    R = "r1"
+    answer = {"answer": "a", "findings": [f.model_dump() for f in findings]}
+    return [
+        ev.TaskCreated(run_id=R, task_id=task_id, expert="researcher", goal=question, criteria=[], parent=parent,
+                       parent_attempt=1),
+        ev.AttemptStarted(run_id=R, task_id=task_id, attempt=1, expert="researcher", brief="b"),
+        ev.ToolCall(run_id=R, task_id=task_id, attempt=1, turn=1, tool="submit", input=answer, result="ok",
+                    is_error=False, duration_s=0),
+        ev.AttemptEnded(run_id=R, task_id=task_id, attempt=1, ended_by="submitted", turns_used=1, elapsed_s=1),
+        ev.AuditCompleted(run_id=R, task_id=task_id, attempt=1, verdict="accept", evidence=["ok"]),
+        ev.TaskAccepted(run_id=R, task_id=task_id, attempt=1, reason="ok"),
+    ]
 
 
-def test_plan_needs_something_in_scope(orders):
-    result = audit_research(research(finding(), in_scope=[]), [orders], {})
-    assert "V1: the plan has nothing in scope" in result.evidence
+def run_with_two_research_calls():
+    return ev.replay([
+        ev.RunStarted(run_id="r1", scenario="s", max_attempts=3, max_turns=30, timeout_s=300),
+        ev.TaskCreated(run_id="r1", task_id="T1", expert="product_analyst", goal="g", criteria=[]),
+        *accepted_research("T1.R1", "What statuses exist?", [finding("F1"), finding("F2", excerpt='"id": 1')]),
+        *accepted_research("T1.R2", "What does P mean?", [finding("F1", excerpt="P")]),
+    ])
 
 
-# ---------- PRD: V1, V2, V6 ----------
+def test_findings_are_numbered_run_wide_in_the_order_the_calls_were_made():
+    entries = ledger(run_with_two_research_calls())
+    assert [(e.finding.id, e.task_id, e.local_id) for e in entries] == [
+        ("F1", "T1.R1", "F1"), ("F2", "T1.R1", "F2"), ("F3", "T1.R2", "F1")]
+    assert entries[2].question == "What does P mean?"
+
+
+def test_a_call_returns_its_findings_with_their_ledger_ids():
+    assert [f.id for f in findings_of(run_with_two_research_calls(), "T1.R2")] == ["F3"]
+
+
+def test_the_ledger_renders_each_call_with_its_quotes():
+    text = render_research(ledger(run_with_two_research_calls()))
+    assert "## T1.R2: What does P mean?" in text
+    assert "- **F3** legacy status code P" in text and "  — orders.json" in text
+
+
+# ---------- PRD: V1, V2, V6, V7 ----------
 
 
 def test_prd_covering_the_scope_is_accepted():
-    assert audit_prd(prd(req()), research(finding())).verdict == "accept"
+    assert audit_prd(prd(req()), LEDGER).verdict == "accept"
 
 
-def test_analyst_may_add_a_requirement_backed_by_a_finding():  # D-043
-    assert audit_prd(prd(req(), req("R2", cites=["F1"])), research(finding())).verdict == "accept"
+def test_a_requirement_may_rest_on_a_ledger_finding():
+    assert audit_prd(prd(req(), req("R2", cites=["F1"])), LEDGER).verdict == "accept"
 
 
 def test_requirement_citing_unknown_id_is_rejected():
-    result = audit_prd(prd(req(), req("R2", cites=["F9"])), research(finding()))
-    assert "V2: R2 cites F9, which is not in the in-scope items or findings" in result.evidence
+    result = audit_prd(prd(req(cites=["S1", "F9"])), LEDGER)
+    assert "V2: R1 cites F9, which is not in the in-scope items or findings" in result.evidence
 
 
 def test_requirement_may_not_cite_an_out_of_scope_item():
-    result = audit_prd(prd(req(), req("R2", cites=["S2"])), research(finding(), out_of_scope=[scope("S2")]))
+    result = audit_prd(prd(req(), req("R2", cites=["S2"]), out_of_scope=[scope("S2")]), LEDGER)
     assert "V2: R2 cites S2, which is not in the in-scope items or findings" in result.evidence
 
 
 def test_requirement_must_cite_something():
-    result = audit_prd(prd(req(), req("R2", cites=[])), research(finding()))
-    assert "V2: R2 cites no in-scope items or findings" in result.evidence
+    assert "V2: R1 cites no in-scope items or findings" in audit_prd(prd(req(cites=[])), LEDGER).evidence
 
 
-def test_dropped_scope_item_is_named():  # V6: the D-043 guarantee
-    two = research(finding(), in_scope=[scope("S1"), scope("S2")])
-    result = audit_prd(prd(req()), two)
-    assert result.verdict == "reject"
+def test_scope_items_cite_ledger_findings_but_may_cite_none():
+    assert audit_prd(prd(req(), in_scope=[scope(cites=[])]), LEDGER).verdict == "accept"
+    result = audit_prd(prd(req(), in_scope=[scope(cites=["F7"])]), LEDGER)
+    assert "V2: S1 cites F7, which is not in the findings" in result.evidence
+
+
+def test_scope_ids_are_unique_across_in_and_out_of_scope():
+    assert "V1: S1 is used more than once" in audit_prd(prd(req(), out_of_scope=[scope("S1")]), LEDGER).evidence
+
+
+def test_prd_needs_something_in_scope():
+    assert "V1: nothing is in scope" in audit_prd(prd(req(cites=["F1"]), in_scope=[]), LEDGER).evidence
+
+
+def test_dropped_scope_item_is_named():  # V6
+    result = audit_prd(prd(req(), in_scope=[scope(), scope("S2")]), LEDGER)
     assert any(e.startswith("V6: S2 is not covered") for e in result.evidence)
+
+
+def test_a_resolved_question_encoded_by_a_requirement_is_accepted():  # V7
+    assert audit_prd(prd(req(), questions=[question()]), LEDGER).verdict == "accept"
+
+
+def test_an_unresolved_question_is_rejected():  # V7: D-052 (9)
+    result = audit_prd(prd(req(), questions=[question(resolution=" ", requirements=())]), LEDGER)
+    assert "V7: Q1 is unresolved: research it or state an assumption (what does P mean?)" in result.evidence
+
+
+def test_a_resolution_must_be_encoded_by_an_existing_requirement():
+    unencoded = audit_prd(prd(req(), questions=[question(requirements=())]), LEDGER)
+    assert "V7: Q1 is resolved, but no requirement encodes the resolution" in unencoded.evidence
+    unknown = audit_prd(prd(req(), questions=[question(requirements=("R9",))]), LEDGER)
+    assert "V7: Q1 lists R9, which is not in the PRD" in unknown.evidence
+
+
+def test_prd_question_ids_are_checked():
+    result = audit_prd(prd(req(), questions=[question("Q1"), question("Q1")]), LEDGER)
+    assert "V1: Q1 is used more than once" in result.evidence
+
+
+def test_the_prd_view_lists_resolutions_for_the_reviewer():
+    text = render_prd(prd(req(), questions=[question()]), "auto-approved")
+    assert "*auto-approved*" in text and "  - resolved: P means paid [R1]" in text
 
 
 # ---------- Spec: V1, V2, V4, V5 ----------
@@ -229,58 +308,8 @@ def test_excerpt_may_quote_any_snapshot_of_the_url(orders, tmp_path):
     first, second = tmp_path / "a.txt", tmp_path / "b.txt"
     first.write_text("Code P means paid.")
     second.write_text("Page was redesigned.")
-    result = audit_research(research(finding(location=URL, excerpt="P means paid")), [orders], {URL: [first, second]})
+    result = audit_research(research(finding(location=URL, excerpt="P means paid")), {"orders.json": orders}, {URL: [first, second]})
     assert result.verdict == "accept"
-
-
-# ---------- Open questions: V1, V7 (D-047, D-048) ----------
-
-
-def test_research_question_ids_are_checked():
-    result = audit_research(research(finding(), questions=("Q1", "Q1", "X2")), [], {})
-    assert "V1: Q1 is used more than once" in result.evidence
-    assert any(e.startswith("V1: 'X2' is not a valid Q ID") for e in result.evidence)
-
-
-def test_an_assumed_answer_encoded_by_a_requirement_is_accepted():
-    result = audit_prd(prd(req(), questions=[question()]), research(finding(), questions=("Q1",)))
-    assert result.verdict == "accept", result.evidence
-
-
-def test_a_question_left_open_is_accepted():
-    result = audit_prd(prd(req(), questions=[question(assumption="", requirements=())]),
-                       research(finding(), questions=("Q1",)))
-    assert result.verdict == "accept", result.evidence
-
-
-def test_the_analyst_may_raise_new_questions():
-    result = audit_prd(prd(req(), questions=[question("Q1"), question("Q2", "", ())]),
-                       research(finding(), questions=("Q1",)))
-    assert result.verdict == "accept", result.evidence
-
-
-def test_a_dropped_question_is_named():  # V7: the D-048 guarantee
-    result = audit_prd(prd(req(), questions=[question("Q1")]), research(finding(), questions=("Q1", "Q2")))
-    assert result.verdict == "reject"
-    assert "V7: Q2 is not in the PRD's open questions (what does P mean?)" in result.evidence
-
-
-def test_an_assumption_must_be_encoded_by_an_existing_requirement():
-    unencoded = audit_prd(prd(req(), questions=[question(requirements=())]), research(finding(), questions=("Q1",)))
-    assert "V7: Q1 assumes an answer, but no requirement encodes it" in unencoded.evidence
-    unknown = audit_prd(prd(req(), questions=[question(requirements=("R9",))]), research(finding(), questions=("Q1",)))
-    assert "V7: Q1 lists R9, which is not in the PRD" in unknown.evidence
-
-
-def test_a_question_left_open_lists_no_requirements():
-    result = audit_prd(prd(req(), questions=[question(assumption=" ", requirements=("R1",))]),
-                       research(finding(), questions=("Q1",)))
-    assert "V7: Q1 is left open, so it should list no requirements" in result.evidence
-
-
-def test_prd_question_ids_are_checked():
-    result = audit_prd(prd(req(), questions=[question("Q1"), question("Q1")]), research(finding(), questions=("Q1",)))
-    assert "V1: Q1 is used more than once" in result.evidence
 
 
 # ---------- Spec: V8, the task's public interface (D-050) ----------

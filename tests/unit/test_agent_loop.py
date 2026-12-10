@@ -295,3 +295,30 @@ def test_after_a_nudge_our_count_still_removes_search_at_the_cap(attempt):
     assert client.requests[2]["messages"][-1]["content"].startswith("You haven't called submit")
     assert client.requests[3]["messages"][-1] == REMOVE_WEB_SEARCH
     assert [e.turn for e in events if e.type == "tool_removed"] == [3]
+
+
+# ---------- Delegated tools (D-051) ----------
+
+RESEARCH_DEF = {"name": "research", "description": "ask", "input_schema": {"type": "object"}}
+
+
+def test_a_delegated_tool_is_offered_handled_by_its_handler_and_logged(tmp_path):
+    import time as clock
+    (tmp_path / "ws").mkdir()
+    client = FakeClient([reply(tool_use("research", {"question": "q"}, id="r")), reply(tool_use("submit", {}))])
+    log = EventLog(tmp_path / "run", "r1")
+    asked = []
+
+    def handler(inp):
+        asked.append(inp["question"])
+        clock.sleep(0.3)  # a slow sub-task: its own limits apply, not the caller's
+        return '{"answer": "a"}', False
+
+    result = run_attempt(client, AttemptContext(log, "r1", "T1", 1), ExpertConfig("sys", SUBMIT),
+                         Toolbox(tmp_path / "ws", []), "brief", Limits(timeout_s=0.2),
+                         delegated={"research": (RESEARCH_DEF, handler)})
+    assert result.ended_by == "submitted"  # the 0.3 s inside research didn't use up the 0.2 s budget
+    assert asked == ["q"]
+    assert "research" in [t["name"] for t in client.requests[0]["tools"]]
+    call = next(e for e in log.read() if e.type == "tool_call" and e.tool == "research")
+    assert call.result == '{"answer": "a"}' and not call.is_error

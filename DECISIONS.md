@@ -1162,3 +1162,50 @@ Implementation details presented with the chunk:
 **Existing code (raised by the owner):** in an existing repo, the architect needs the code's current structure (modules, interfaces, conventions), and findings carry that poorly. First proposed as a deferred limitation; the owner then chose to build it now: "it's just adding another tool to architect, a read-only tool for the code base." So the architect gets `read_file` and `list_files` on a copy of the project's existing code (a scenario's optional `REPO` folder), and nothing else: the input files are not copied in, so product facts still arrive only as findings (D-046). Its reads are logged in its trail. Our scenarios start from an empty repo, so the folder is empty there.
 
 **Defense:** "The architect writes criteria from the findings the requirements cite, never from the sources. The public interface is fixed by the task, because that's the contract the hidden tests check."
+
+## D-051: Research is a delegated service any expert can call, not a phase
+- **Date:** 2026-12-10
+- **Milestone:** M3 (rework)
+- **Requirements:** A1, A3, A7
+- **Status:** Accepted. Supersedes the researcher-as-first-phase part of D-036 and D-037, and D-046.
+
+**Question:** Is research a phase of the flow or a layer every phase can use? The owner raised it: "research is more of a layer than a step… an analyst that makes a PRD could do some research on some topic. The architect could do some research on maybe best practices." Arkham confirmed by email: Planning is the orchestrator breaking the work down and assigning it to the experts, with PRD, Spec and Implementation run by the experts; research is "essentially a web search layer", as complex as we see fit, and we're expected to have an opinion on why.
+
+**Options considered:**
+- (a) A shared toolset plus an evidence rule: every expert gets the research tools, each artifact carries its own findings, V3 checks them anywhere (pros: cheap, reuses everything / cons: no delegation inside an expert)
+- (b) A delegated service: any expert can call `research(question)`; our harness runs a researcher sub-task with its own log trail, budget, V3 audit and retries, and returns the accepted findings as the tool result (pros: delegation inside an expert, the area graded most heavily; one verified evidence channel / cons: nested tasks in the log, replay and resume; about 3 hours)
+- (c) Keep the researcher phase and also give the others research tools (pros: least change / cons: keeps the step the email says isn't the design)
+
+**Decision:** (b).
+
+**Rationale:** The owner chose (b), "Delegated service".
+
+**Consequences:** The flow becomes Planning (the orchestrator's logged task breakdown) → PRD (analyst) → review gate → Spec (architect) → a test-writer + implementer pair per unit. The researcher is no longer a task of the plan; it runs as sub-tasks that experts delegate to. The orchestrator now plans, so D-036's "the orchestrator doesn't plan" defense no longer holds. The details are D-052.
+
+**Defense:** "Research is a service the experts delegate to, not a phase. Every question an expert asks becomes a tracked sub-task with its own audit, so every fact in the product traces to a verified excerpt and to the expert that asked for it."
+
+## D-052: How the research service works
+- **Date:** 2026-12-10
+- **Milestone:** M3 (rework)
+- **Requirements:** A1, A3, A5, A7
+- **Status:** Accepted. Supersedes D-042 (the researcher's scope plan), D-046, D-048's carry-forward, and D-050's read-only code access.
+
+**Question:** The details of D-051's delegated research service. Batched; defaults shown, the owner's changes in his words.
+
+**Decisions:**
+1. **Who can call `research(question)`:** every expert in the M3 flow. The owner: "everyone should be able to call researcher. So this truly is a research layer."
+2. **Planning:** the phases are fixed (prompt → draft PRD → grill → spec → implementation → final approval). What the orchestrator plans is delegation: which tasks exist, who does them, what waits on what. That's recorded as tasks in the log and rendered as `tasks.md`, the task board, with each research sub-task under the expert that asked for it. There's no upfront `plan.md`.
+3. **How a call runs:** synchronously inside the tool call, as a logged sub-task (`T1.R1`, linked to its caller and the caller's attempt), under the full accept / retry / stop rules. Owner: "we need the result to continue the work." If it stops, the caller gets a tool error and carries on.
+4. **What the researcher returns:** a short answer plus findings with word-for-word quotes (V3). If it couldn't find something, the answer says so. Scope and open questions belong to the analyst now.
+5. **Finding IDs:** a run-wide findings ledger rebuilt from the log. Each accepted call's findings get the next IDs (F1, F2, ...); the raw hand-in stays in the log.
+6. **Direct access to sources:** only researchers read the inputs, the existing code (a scenario's `REPO`) and the web. The owner: "architect should not have read only access to the existing code because that's what research is for." Test writers and implementers still get the input files in their workspace, since their code runs against them.
+7. **Budget:** at most 5 research calls per expert attempt (the owner raised it from 3). Each call gets the standard limits: 3 attempts, 30 turns, 5 searches per attempt.
+8. **The ledger in every brief:** every brief of a research-capable expert includes the findings so far. The owner: "So we don't research things that we've already know."
+9. **The PRD:** one artifact with goal, in_scope, out_of_scope, requirements and open_questions. V6 stays (every in-scope item has a requirement); V2: a requirement cites in-scope items or ledger findings. V7 becomes "no unresolved question": every question needs a resolution (from research or a stated assumption) and the requirements that encode it. The owner: "there shouldn't be any open questions by the time the architect has it. That should probably be something the auditor checks." In M6 the grill lets the user confirm or overturn each resolution; until then the gate auto-approves and logs them as "to confirm".
+10. **Resume mid-research:** the research sub-task and the caller's attempt are closed as interrupted, and neither is charged. Accepted findings stay in the ledger.
+
+**Rationale:** Owner: "Yes, build it."
+
+**Consequences:** The M3 flow becomes T1 analyst → PRD gate → T2 architect → a test-writer + implementer pair per unit, with research sub-tasks under any of them. The M1 fault variants keep their fixed plan without research.
+
+**Defense:** "Planning is delegation: the orchestrator decides which tasks exist and who does them, and every delegation, research included, is a logged task with its own audit."
