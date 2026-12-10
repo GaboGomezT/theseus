@@ -101,8 +101,9 @@ def render_attempt(a: AttemptState, max_attempts: int, show_steps: bool) -> list
 
 def render_task(t: TaskState, max_attempts: int, show_steps: bool) -> list[str]:
     after = f" · after {', '.join(t.depends_on)}" if t.depends_on else ""
-    if t.parent:  # D-051: a delegated research call
-        after = f" · asked by {t.parent} (attempt {t.parent_attempt})"
+    if t.parent:  # D-051: a delegated research call; D-054: an auditor's sweep
+        verb = "sweeps" if t.expert == "auditor" else "asked by"
+        after = f" · {verb} {t.parent} (attempt {t.parent_attempt})"
     outcome = f": {t.final_reason}" if t.final_reason else ""
     lines = [f"{t.task_id} · {t.expert}{after} · {t.status.upper()}{outcome}"]
     if t.next_action:
@@ -154,7 +155,10 @@ def render_board(run: RunState) -> str:
              "| Task | Expert | Waits on | Status | Attempts | What |", "|---|---|---|---|---|---|"]
 
     def row(t: TaskState, indent: str = "") -> str:
-        what = (t.goal if t.parent else f"{t.function} in {t.module}" if t.unit else "").replace("|", "\\|")
+        what = t.goal if t.parent else f"{t.function} in {t.module}" if t.unit else ""
+        if t.expert == "auditor" and t.status == "accepted":  # D-054: the sweep's verdict
+            what += f": **{(t.attempts[-1].submission or {}).get('verdict', '?')}**"
+        what = what.replace("|", "\\|")
         return (f"| {indent}{t.task_id} | {t.expert} | {', '.join(t.depends_on) or '-'} | {t.status} | "
                 f"{len(t.attempts)} | {what[:100]} |")
 

@@ -2,7 +2,8 @@
 a test-writer + implementer pair per unit, with research delegated as sub-tasks (T1.R1, ...).
 
 Real audits (rules V1–V8, pytest for the units), no model. The fake client plays one script in
-order, so a research call's researcher replies sit between its caller's replies.
+order, so a research call's researcher replies sit between its caller's replies, and the auditor's
+sweep verdict follows every PRD, spec and test suite that passes its rules (D-054).
 """
 
 import json
@@ -42,9 +43,17 @@ def ask(question, id="q1"):
     return reply(tool_use("research", {"question": question}, id=id))
 
 
-ANALYST_WITH_RESEARCH = [ask("What statuses exist?")] + submit(ANSWER) + submit(PRD)
-UNITS = write_and_submit("test_orders.py", SUITE) + write_and_submit("filter_orders.py", CORRECT, summary="done")
-FULL = ANALYST_WITH_RESEARCH + submit(spec()) + UNITS
+PASS = submit({"verdict": "pass", "problems": [], "summary": "every link holds"})
+
+
+def swept(hand_in):
+    """A hand-in that passes its rules, then the auditor's passing sweep of it."""
+    return submit(hand_in) + PASS
+
+
+ANALYST_WITH_RESEARCH = [ask("What statuses exist?")] + submit(ANSWER) + swept(PRD)
+UNITS = write_and_submit("test_orders.py", SUITE) + PASS + write_and_submit("filter_orders.py", CORRECT, summary="done")
+FULL = ANALYST_WITH_RESEARCH + swept(spec()) + UNITS
 
 
 def run(tmp_path, script, scenario=None):
@@ -77,8 +86,8 @@ def test_the_flow_is_analyst_then_architect_then_a_pair_per_unit_with_research_u
     assert state.status == "completed", state.reason
     assert [(t.task_id, t.expert, t.status) for t in state.tasks.values()] == [
         ("T1", "product_analyst", "accepted"), ("T2", "architect", "accepted"),
-        ("T1.R1", "researcher", "accepted"),
-        ("T3", "test_writer", "accepted"), ("T4", "implementer", "accepted")]
+        ("T1.R1", "researcher", "accepted"), ("T1.A1", "auditor", "accepted"), ("T2.A1", "auditor", "accepted"),
+        ("T3", "test_writer", "accepted"), ("T4", "implementer", "accepted"), ("T3.A1", "auditor", "accepted")]
     sub = state.tasks["T1.R1"]
     assert (sub.parent, sub.parent_attempt, sub.goal) == ("T1", 1, "What statuses exist?")
     t3, t4 = state.tasks["T3"], state.tasks["T4"]
@@ -96,7 +105,7 @@ def test_a_research_call_returns_its_findings_numbered_in_the_ledger(tmp_path): 
 
 def test_each_brief_carries_what_it_builds_on(tmp_path):  # D-052 (8)
     _, _, client = run(tmp_path, FULL)
-    analyst, researcher, architect, tests = (first_brief(client, i) for i in range(4))
+    analyst, researcher, architect, tests = (first_brief(client, i) for i in (0, 1, 3, 5))
     assert "- orders.json" in analyst and "(none yet)" in analyst
     assert researcher.startswith("The product analyst asks:\nWhat statuses exist?")
     assert '"goal": "Filter orders by status"' in architect and '"F1"' in architect
@@ -106,9 +115,10 @@ def test_each_brief_carries_what_it_builds_on(tmp_path):  # D-052 (8)
 def test_every_m3_expert_can_delegate_research_but_researchers_cannot(tmp_path):  # D-052 (1)
     _, _, client = run(tmp_path, FULL)
     tools = [{t["name"] for t in r["tools"]} for r in client.requests if len(r["messages"]) == 1]
-    analyst, researcher, architect, tests, code = tools
+    analyst, researcher, _, architect, _, tests, _, code = tools
     assert all("research" in t for t in (analyst, architect, tests, code))
     assert "research" not in researcher
+    assert all(t == {"submit"} for t in tools[2::2][:3])  # the auditor's sweeps: no tools, no research
 
 
 def test_the_prd_gate_is_auto_approved_and_lists_the_resolutions(tmp_path):  # D-043, D-052 (9)
@@ -141,11 +151,11 @@ def test_only_researchers_and_unit_experts_get_files(tmp_path):  # D-052 (6)
 
 
 def test_a_spec_without_the_public_interface_is_retried_with_its_rejected_spec(tmp_path):  # V8
-    script = ANALYST_WITH_RESEARCH + submit(spec(module="orders_api")) + submit(spec()) + UNITS
+    script = ANALYST_WITH_RESEARCH + submit(spec(module="orders_api")) + swept(spec()) + UNITS
     _, state, client = run(tmp_path, script)
     t2 = state.tasks["T2"]
     assert [a.audit.verdict for a in t2.attempts] == ["reject", "accept"]
-    retry = first_brief(client, 3)
+    retry = first_brief(client, 4)
     assert "V8: no unit implements" in retry
     assert json.loads(retry.split("Your previous spec:\n", 1)[1]) == spec(module="orders_api")
     assert state.status == "completed"
@@ -156,7 +166,7 @@ def test_a_spec_without_the_public_interface_is_retried_with_its_rejected_spec(t
 
 def test_a_sixth_research_call_in_one_attempt_is_refused(tmp_path):
     six = reply(*[tool_use("research", {"question": f"q{i}"}, id=f"q{i}") for i in range(1, 7)])
-    script = [six] + submit(ANSWER) * 5 + submit(PRD) + submit(spec()) + UNITS
+    script = [six] + submit(ANSWER) * 5 + swept(PRD) + swept(spec()) + UNITS
     _, state, client = run(tmp_path, script)
     results = tool_results(client.requests[6])
     assert results["q6"]["is_error"] and "Research budget used: 5 calls per attempt" in results["q6"]["content"]
@@ -169,7 +179,7 @@ def test_a_research_call_that_stops_is_a_tool_error_and_the_caller_carries_on(tm
                                                                             "excerpt": "not in the file"}}]}
     prd_without_findings = {**PRD, "in_scope": [{"id": "S1", "text": "Filter", "cites": []}],
                             "requirements": [{"id": "R1", "text": "x", "cites": ["S1"], "rationale": "r"}]}
-    script = [ask("What statuses exist?")] + submit(bad) * 3 + submit(prd_without_findings) + submit(spec()) + UNITS
+    script = [ask("What statuses exist?")] + submit(bad) * 3 + swept(prd_without_findings) + swept(spec()) + UNITS
     _, state, client = run(tmp_path, script)
     assert state.tasks["T1.R1"].status == "stopped"
     result = tool_results(client.requests[4])["q1"]
@@ -184,7 +194,7 @@ def test_an_api_halt_inside_research_closes_the_caller_uncharged_and_resume_retr
     assert analyst.attempts[0].ended_by == "research_interrupted" and not analyst.attempts[0].charged
     assert state.tasks["T1.R1"].status == "stopped"
 
-    state = resume(tmp_path, ANALYST_WITH_RESEARCH + submit(spec()) + UNITS)
+    state = resume(tmp_path, ANALYST_WITH_RESEARCH + swept(spec()) + UNITS)
     assert state.status == "completed", state.reason
     assert "cut short while a research call was running" in state.tasks["T1"].attempts[1].brief
     assert state.tasks["T1.R2"].status == "accepted"  # asked again by the retried attempt
@@ -193,7 +203,7 @@ def test_an_api_halt_inside_research_closes_the_caller_uncharged_and_resume_retr
 def test_a_crash_mid_research_is_closed_uncharged_on_resume(tmp_path):
     with pytest.raises(SimulatedCrash):
         run(tmp_path, [ask("What statuses exist?"), SimulatedCrash()])
-    state = resume(tmp_path, ANALYST_WITH_RESEARCH + submit(spec()) + UNITS)
+    state = resume(tmp_path, ANALYST_WITH_RESEARCH + swept(spec()) + UNITS)
     assert state.status == "completed", state.reason
     first = state.tasks["T1"].attempts[0]
     assert first.ended_by == "research_interrupted" and not first.charged
@@ -201,12 +211,12 @@ def test_a_crash_mid_research_is_closed_uncharged_on_resume(tmp_path):
 
 
 def test_resume_rebuilds_the_unit_tasks_without_creating_them_twice(tmp_path):  # D-029, D-037
-    script = ANALYST_WITH_RESEARCH + submit(spec()) + write_and_submit("test_orders.py", SUITE) + [api_error(401)]
+    script = ANALYST_WITH_RESEARCH + swept(spec()) + write_and_submit("test_orders.py", SUITE) + PASS + [api_error(401)]
     _, state, _ = run(tmp_path, script)
     assert state.status == "stopped" and "T4" in state.reason
     state = resume(tmp_path, write_and_submit("filter_orders.py", CORRECT, summary="done"))
     assert state.status == "completed", state.reason
-    assert list(state.tasks) == ["T1", "T2", "T1.R1", "T3", "T4"]
+    assert list(state.tasks) == ["T1", "T2", "T1.R1", "T1.A1", "T2.A1", "T3", "T4", "T3.A1"]
     assert len(state.reviews) == 1
 
 
@@ -232,7 +242,7 @@ def test_the_query_names_the_missing_orders_when_the_finding_got_lost(tmp_path):
     from tests.unit.test_orchestrator import MISSES_C2
     no_c2 = SUITE.split("def test_C2")[0] + "def test_C2" + SUITE.split("def test_C2")[1].replace(
         "[1, 2, 4, 9, 10]", "[1, 2, 10]")
-    script = ANALYST_WITH_RESEARCH + submit(spec()) + write_and_submit("test_orders.py", no_c2) \
+    script = ANALYST_WITH_RESEARCH + swept(spec()) + write_and_submit("test_orders.py", no_c2) + PASS \
         + write_and_submit("filter_orders.py", MISSES_C2, summary="done")
     _, state, _ = run(tmp_path, script)
     assert check(state, filter_orders.VARIANTS["end-to-end"]["expected"], tmp_path / "r1") == [
@@ -256,7 +266,7 @@ def test_trace_marks_where_the_chain_stops(tmp_path):
     from harness.report import render_trace
     unused = {**PRD, "in_scope": [{"id": "S1", "text": "Filter", "cites": []}],
               "requirements": [{"id": "R1", "text": "x", "cites": ["S1"], "rationale": "r"}]}
-    _, state, _ = run(tmp_path, [ask("What statuses exist?")] + submit(ANSWER) + submit(unused) + submit(spec())
+    _, state, _ = run(tmp_path, [ask("What statuses exist?")] + submit(ANSWER) + swept(unused) + swept(spec())
                       + UNITS)
     assert render_trace(state, "F1").endswith("  ✗ no requirement cites it")
     with pytest.raises(ValueError, match="no finding F9"):

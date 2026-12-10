@@ -5,9 +5,9 @@ import json
 import pytest
 from pydantic import BaseModel
 
-from harness.artifacts import Prd, ResearchAnswer, Spec
+from harness.artifacts import Prd, ResearchAnswer, Spec, SweepVerdict
 from harness.events import Criterion
-from harness.experts import ANALYST, ARCHITECT, EXPERTS, IMPLEMENTER, RESEARCH_TOOL, RESEARCHER, TEST_WRITER
+from harness.experts import ANALYST, ARCHITECT, AUDITOR, EXPERTS, IMPLEMENTER, RESEARCH_TOOL, RESEARCHER, TEST_WRITER
 from harness.tools import TOOL_DEFINITIONS
 
 CRITERIA = [Criterion(id="C1", text="matches status"), Criterion(id="C2", text='"paid" matches "P"')]
@@ -112,7 +112,7 @@ def _same_shape(schema: dict, model: type[BaseModel]):
             _same_shape(prop["items"] if prop["type"] == "array" else prop, inner)
 
 
-@pytest.mark.parametrize("expert, model", [(RESEARCHER, ResearchAnswer), (ANALYST, Prd), (ARCHITECT, Spec)],
+@pytest.mark.parametrize("expert, model", [(RESEARCHER, ResearchAnswer), (ANALYST, Prd), (ARCHITECT, Spec), (AUDITOR, SweepVerdict)],
                          ids=lambda x: getattr(x, "role", ""))
 def test_artifact_submits_match_their_models(expert, model):
     _same_shape(expert.config.submit_definition["input_schema"], model)

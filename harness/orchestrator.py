@@ -5,6 +5,8 @@ M3 (D-037, D-051, D-052): T1 product analyst → [PRD review gate] → T2 archit
 test-writer + implementer pair per spec unit, created from the accepted spec and logged as tasks.
 Any M3 expert can delegate a question with `research`: that runs a researcher sub-task (T1.R1, ...)
 under the same accept / retry / stop rules, and its accepted findings join the run's ledger.
+In M3 every PRD, spec and test suite that passes its rules is then swept by the auditor agent, as
+a sub-task (T2.A1, ...) whose verdict decides the attempt (D-054).
 Every decision is appended to the event log before anything acts on it (D-005), and the
 rules for accept / retry / stop are D-023.
 
@@ -29,16 +31,22 @@ import anthropic
 
 from harness import events as ev
 from harness.agent_loop import AttemptContext, Limits, run_attempt
-from harness.artifacts import (Prd, ResearchAnswer, Spec, audit_prd, audit_research, audit_spec, findings_of, ledger,
-                               render_prd, render_research, render_spec, web_snapshots)
+from harness.artifacts import (PHASES, Prd, ResearchAnswer, Spec, SweepVerdict, audit_prd, audit_research, audit_spec,
+                               audit_sweep, findings_of, ledger, render_prd, render_research, render_spec,
+                               web_snapshots)
 from harness.auditor import AuditResult, audit_implementation, audit_test_suite
 from harness.report import render_board
-from harness.experts import (ANALYST, ARCHITECT, EXPERTS, IMPLEMENTER, RESEARCH_CALLS_PER_ATTEMPT, RESEARCH_TOOL,
-                             RESEARCHER, TEST_WRITER, Expert)
+from harness.experts import (ANALYST, ARCHITECT, AUDITOR, EXPERTS, IMPLEMENTER, RESEARCH_CALLS_PER_ATTEMPT,
+                             RESEARCH_TOOL, RESEARCHER, TEST_WRITER, Expert)
 from harness.faults import ApiFault, ToolFault
 from harness.tools import Toolbox, sha256
 
 MAX_ATTEMPTS = 3  # D-004
+
+# D-054: the phases the auditor agent sweeps once their rules pass, and its budget per phase.
+SWEPT = {ANALYST.role: "prd", ARCHITECT.role: "spec", TEST_WRITER.role: "tests"}
+SWEEPS_PER_PHASE = 3
+WEAKENED_TEXT = "{function} can be called with only its first argument and returns a list."
 
 CRASH_EXIT_CODE = 75  # D-030: the crash-after-submit fault's exit status
 
@@ -99,7 +107,7 @@ class Scenario:
     def load(cls, module: ModuleType, variant: str) -> "Scenario":
         v = module.VARIANTS[variant]
         return cls(
-            name=module.NAME, variant=variant, goal=module.GOAL, module=module.MODULE,
+            name=module.NAME, variant=variant, goal=v.get("goal", module.GOAL), module=module.MODULE,
             function=module.FUNCTION, input_files=v.get("input_files", module.INPUT_FILES),
             criteria=v.get("criteria", []), faults=v["faults"], flow=v.get("flow", "m1"),
             repo=getattr(module, "REPO", None),
@@ -190,6 +198,7 @@ class Orchestrator:
             self.client = ApiFault(client, int(status), self.fault_recorder("api-error"))
             self.client.fired = "api-error" in fired
         self.crash_task = None if "crash-after-submit" in fired else scenario.fault_arg("crash-after-submit")
+        self.weaken_term = None if "weaken-criterion" in fired else scenario.fault_arg("weaken-criterion")
 
     def emit(self, event_class, **fields):
         return self.log.append(event_class(run_id=self.run_id, **fields))
@@ -336,7 +345,7 @@ class Orchestrator:
         caller gets a tool error and carries on. If the API halts the run inside it, the caller's
         attempt is closed too, uncharged (D-052 (10)), and the halt goes on up.
         """
-        mine = [ts for ts in self.state().tasks.values() if ts.parent == caller.task_id]
+        mine = [ts for ts in self.state().tasks.values() if ts.parent == caller.task_id and ts.expert == RESEARCHER.role]
         if sum(ts.parent_attempt == attempt for ts in mine) >= RESEARCH_CALLS_PER_ATTEMPT:
             return (f"Research budget used: {RESEARCH_CALLS_PER_ATTEMPT} calls per attempt. "
                     f"Work with the findings in the ledger."), True
@@ -400,6 +409,9 @@ class Orchestrator:
         s = self.scenario
         feedback = self.feedback_for(t, attempts)
         previous = self.previous_hand_in(attempts)
+        if t.expert is AUDITOR:
+            phase, phases, material, _ = self.sweep_material(t)
+            return AUDITOR.build_brief(phase, phases, material, feedback, previous)
         if t.expert is RESEARCHER:
             asked_by = self.state().tasks[t.parent].expert.replace("_", " ")
             return RESEARCHER.build_brief(t.goal, asked_by, s.goal, sorted(self.research_sources()),
@@ -458,6 +470,15 @@ class Orchestrator:
                 self.emit(ev.TaskAccepted, task_id=t.task_id, attempt=last.n, reason=f"accepted on attempt {where}")
                 return True
 
+            # D-054: a phase the auditor keeps failing stops, even with attempts left.
+            failed = self.failed_sweeps(t.task_id)
+            if failed >= SWEEPS_PER_PHASE:
+                self.emit(ev.TaskStopped, task_id=t.task_id,
+                          reason=f"{failed}/{SWEEPS_PER_PHASE} auditor sweeps failed ({', '.join(self.sweep_ids(t.task_id))})",
+                          next_action="Read the auditor's problems in the record (show --expert auditor); change the "
+                                      "task or its inputs so they can be met, then start a new run.")
+                return False
+
             # D-034: only attempts charged to the expert count toward the limit.
             if sum(a.charged for a in task.attempts) >= self.max_attempts:
                 self.stop(t, task)
@@ -473,7 +494,7 @@ class Orchestrator:
 
             ctx = AttemptContext(self.log, self.run_id, t.task_id, n)
             delegated = None
-            if s.flow == "m3" and t.expert is not RESEARCHER:  # D-052 (1): every M3 expert can delegate research
+            if s.flow == "m3" and t.expert not in (RESEARCHER, AUDITOR):  # D-052 (1): every M3 expert can delegate research
                 delegated = {"research": (RESEARCH_TOOL, lambda inp, t=t, n=n: self.research(t, n, inp["question"]))}
             result = run_attempt(self.client, ctx, t.expert.config, toolbox, brief, self.limits, self.sleep,
                                  delegated=delegated)
@@ -487,6 +508,8 @@ class Orchestrator:
             self.emit(ev.AttemptEnded, task_id=t.task_id, attempt=n, ended_by=result.ended_by,
                       turns_used=result.turns_used, elapsed_s=result.elapsed_s,
                       output_ref=", ".join(files) or None, error=result.error, traceback=result.traceback)
+            if result.ended_by == "submitted" and t.expert is ARCHITECT and self.weaken_term:
+                self.weaken_criteria(t, n, result.submission)
             if result.ended_by in API_HALTS:
                 status, next_action = API_HALTS[result.ended_by]
                 raise RunHalted(status, f"{t.task_id} attempt {n}: {result.ended_by} ({result.error})", next_action)
@@ -500,7 +523,7 @@ class Orchestrator:
         """
         run = self.state()
         open_research = [ts for ts in run.tasks.values() if ts.parent == t.task_id and ts.parent_attempt == a.n
-                         and ts.status not in ("accepted", "stopped")]
+                         and ts.expert == RESEARCHER.role and ts.status not in ("accepted", "stopped")]
         for sub in open_research:
             last = sub.attempts[-1] if sub.attempts else None
             if last and last.ended_by is None:
@@ -581,7 +604,10 @@ class Orchestrator:
         files = submission.get("files", [])
         source = self.run_dir / t.folder
         audit_dir = self.run_dir / "audit" / f"{t.task_id}-attempt-{n}"
-        if t.expert is RESEARCHER:  # D-039: deterministic rules on the artifacts
+        if t.expert is AUDITOR:  # V9: the verdict itself is checked before anyone acts on it
+            _, phases, _, known = self.sweep_material(t)
+            audit = audit_sweep(SweepVerdict.model_validate(submission), phases, known)
+        elif t.expert is RESEARCHER:  # D-039: deterministic rules on the artifacts
             audit = audit_research(ResearchAnswer.model_validate(submission), self.research_sources(),
                                    web_snapshots(self.state(), self.run_dir / "web"))
         elif t.expert is ANALYST:
@@ -602,9 +628,108 @@ class Orchestrator:
                           detail=f"{t.module} replaced in the audit copy by a version that returns []")
             audit = audit_implementation(source, files, suite_dir, suite_files, audit_dir,
                                          s.input_files, t.module, t.criteria, tamper=tamper)
+        if audit.verdict == "accept" and s.flow == "m3" and t.expert.role in SWEPT:
+            audit = self.sweep(t, n, audit)  # D-054: one audit_completed per attempt, after the sweep
         self.emit(ev.AuditCompleted, task_id=t.task_id, attempt=n, verdict=audit.verdict,
                   evidence=audit.evidence, failed_criteria=audit.failed_criteria, feedback=audit.feedback)
         return audit
+
+    # ---------- The auditor's sweep (D-054) ----------
+
+    def sweep_ids(self, task_id: str) -> list[str]:
+        return [ts.task_id for ts in self.state().tasks.values()
+                if ts.parent == task_id and ts.expert == AUDITOR.role]
+
+    def failed_sweeps(self, task_id: str) -> int:
+        """Sweeps of this phase whose accepted verdict was fail, over the task's whole life."""
+        run = self.state()
+        return sum(run.tasks[i].status == "accepted" and self.hand_in_of(i).get("verdict") == "fail"
+                   for i in self.sweep_ids(task_id))
+
+    def sweep(self, t: Task, n: int, rules: AuditResult) -> AuditResult:
+        """Run (or, after a crash, finish) the auditor's sweep of attempt n, and turn its verdict into
+        the attempt's audit. A problem in this phase rejects the attempt with the auditor's feedback."""
+        phase = SWEPT[t.expert.role]
+        run = self.state()
+        existing = next((run.tasks[i] for i in self.sweep_ids(t.task_id) if run.tasks[i].parent_attempt == n), None)
+        sub_id = existing.task_id if existing else f"{t.task_id}.A{len(self.sweep_ids(t.task_id)) + 1}"
+        sub = Task(sub_id, AUDITOR, f"sweeps/{sub_id}", [], goal=f"Sweep the {phase} ({t.task_id} attempt {n})",
+                   parent=t.task_id, parent_attempt=n)
+        if existing is None:
+            self.create(sub)
+        outer = self.current
+        try:
+            accepted = self.run_task(sub)
+        finally:
+            self.current = outer
+        self.write_views()
+        if not accepted:
+            raise RunHalted("stopped", f"auditor {sub_id} gave no usable verdict on {t.task_id} attempt {n}",
+                            f"Read {sub_id}'s attempts (show --expert auditor); fix the cause, then start a new run.")
+        v = SweepVerdict.model_validate(self.hand_in_of(sub_id))
+        if v.verdict == "pass":
+            return AuditResult(verdict="accept", evidence=rules.evidence + [f"OK sweep {sub_id}: {v.summary}"],
+                               tests=rules.tests)
+        lines = [f"[{', '.join(p.ids)}] ({p.phase}) {p.problem} Fix: {p.fix}" for p in v.problems]
+        earliest = min((p.phase for p in v.problems), key=PHASES.index)
+        if earliest != phase:  # D-054 (4): reopening an earlier phase comes in the next chunk
+            raise RunHalted("stopped", f"sweep {sub_id} of {t.task_id} blames the {earliest}: " + "; ".join(lines),
+                            f"Reopening the {earliest} isn't built yet; start a new run.")
+        mine = [x for x, p in zip(lines, v.problems) if p.phase == phase]
+        return AuditResult(
+            verdict="reject", evidence=rules.evidence + [f"FAIL sweep {sub_id}: {v.summary}"] + mine,
+            feedback=f"The auditor ({sub_id}) found problems in your {phase}:\n" + "\n".join(f"- {x}" for x in mine),
+            tests=rules.tests)
+
+    def sweep_material(self, sub: Task) -> tuple[str, list[str], dict, set[str]]:
+        """What the auditor reviews for the hand-in it sweeps: (phase, phases it may blame, material, known IDs)."""
+        run = self.state()
+        parent = run.tasks[sub.parent]
+        submission = next(a for a in parent.attempts if a.n == sub.parent_attempt).submission or {}
+        phase = SWEPT[parent.expert]
+        prd = Prd.model_validate(submission) if phase == "prd" else self.hand_in(ANALYST, Prd)
+        cited = {c for item in prd.in_scope + prd.requirements for c in item.cites}
+        findings = [e.finding.model_dump() for e in ledger(run) if e.finding.id in cited]
+        known = {x.id for x in prd.in_scope + prd.out_of_scope + prd.requirements + prd.open_questions}
+        known |= {f["id"] for f in findings}
+        material: dict = {"task": self.scenario.goal}
+        if phase == "prd":
+            material |= {"prd": submission, "findings_it_cites": findings}
+        elif phase == "spec":
+            spec = Spec.model_validate(submission)
+            known |= {u.id for u in spec.units} | {c.id for u in spec.units for c in u.criteria}
+            material |= {"prd": prd.model_dump(), "findings_the_prd_cites": findings, "spec": submission}
+        else:
+            spec = self.hand_in(ARCHITECT, Spec)
+            unit = next(u for u in spec.units if u.id == parent.unit)
+            known |= {unit.id} | {c.id for c in unit.criteria}
+            folder = self.run_dir / next(x.folder for x in self.tasks if x.task_id == parent.task_id)
+            tests = {f: (folder / f).read_text() for f in submission.get("files", []) if (folder / f).is_file()}
+            attempt = next(a for a in parent.attempts if a.n == sub.parent_attempt)
+            known |= {c.name for c in (attempt.tests.tests if attempt.tests else [])}
+            material |= {"prd_requirements": [r.model_dump() for r in prd.requirements],
+                         "unit": unit.model_dump(), "test_files": tests}
+        return phase, PHASES[:PHASES.index(phase) + 1], material, known
+
+    def weaken_criteria(self, t: Task, n: int, submission: dict) -> None:
+        """D-054 fault: every criterion citing a requirement that mentions the term is rewritten to test
+        something else, keeping its ID and citations, so every rule still passes. Logged with the
+        rewritten spec, which is what gets audited and kept."""
+        term = self.weaken_term.lower()
+        targets = {r.id for r in self.hand_in(ANALYST, Prd).requirements if term in r.text.lower()}
+        spec = Spec.model_validate(submission)
+        changed = []
+        for u in spec.units:
+            for c in u.criteria:
+                if targets & set(c.cites):
+                    c.text = WEAKENED_TEXT.format(function=u.function)
+                    changed.append(c.id)
+        if not changed:
+            return  # not fired: the expectation's faults_fired says so
+        self.emit(ev.FaultInjected, task_id=t.task_id, attempt=n, fault="weaken-criterion",
+                  detail=f"{', '.join(changed)} (citing {', '.join(sorted(targets))}) rewritten to test something else",
+                  replacement=spec.model_dump())
+        self.weaken_term = None
 
     @staticmethod
     def failed_per_attempt(attempts: list[ev.AttemptState]) -> list[tuple[int, set[str]]]:

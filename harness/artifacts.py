@@ -16,11 +16,14 @@ Acceptance is deterministic (D-039, D-043, D-052):
 - V6 every in-scope item is cited by at least one requirement
 - V7 no question in the PRD is unresolved: each has a resolution and the requirements that encode it
 - V8 the spec has a unit with the public module and function the task names (D-050)
-Whether a citation is *faithful* is a judgment, left to the LLM auditor in M5.
+Whether a citation is *faithful* is a judgment, left to the auditor agent's sweep (D-054); its
+verdict is itself checked by a rule (V9: problems name IDs that exist, in phases it may blame).
 """
 
 import re
 from pathlib import Path
+
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -284,6 +287,43 @@ def audit_spec(spec: Spec, prd: Prd, interface: tuple[str, str] | None = None) -
         problems.append(f"V8: no unit implements the task's public interface: function {function!r} "
                         f"in module {module!r}")
     return _result(problems, "spec")
+
+
+# ---------- The auditor's sweep verdict (D-054) ----------
+
+PHASES = ["prd", "spec", "tests"]  # in flow order: a problem is blamed on the earliest phase at fault
+
+
+class SweepProblem(BaseModel):
+    phase: Literal["prd", "spec", "tests"]  # the earliest phase at fault
+    ids: list[str]                          # the items involved, e.g. ["C5", "R3"]
+    problem: str
+    fix: str                                # what that phase must do about it
+
+
+class SweepVerdict(BaseModel):
+    verdict: Literal["pass", "fail"]
+    problems: list[SweepProblem]
+    summary: str
+
+
+def audit_sweep(v: SweepVerdict, phases: list[str], known: set[str]) -> AuditResult:
+    """V9: a verdict is usable: fail has problems and pass has none; each names IDs that exist,
+    and blames a phase this sweep may blame (the swept phase or an earlier one)."""
+    problems = []
+    if v.verdict == "fail" and not v.problems:
+        problems.append("V9: a fail verdict names no problem")
+    if v.verdict == "pass" and v.problems:
+        problems.append("V9: a pass verdict lists problems; fail if any of them matters, else drop them")
+    for i, p in enumerate(v.problems, 1):
+        if p.phase not in phases:
+            problems.append(f"V9: problem {i} blames {p.phase!r}, which this sweep can't: choose from {phases}")
+        if not p.ids:
+            problems.append(f"V9: problem {i} names no ID")
+        unknown = [x for x in p.ids if x not in known]
+        if unknown:
+            problems.append(f"V9: problem {i} names {', '.join(unknown)}, which aren't in what you reviewed")
+    return _result(problems, "verdict")
 
 
 # ---------- Markdown views (D-038: the hand-in is the source of truth; these are for people) ----------

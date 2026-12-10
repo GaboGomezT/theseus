@@ -375,4 +375,66 @@ IMPLEMENTER = Expert(
 )
 
 
-EXPERTS = {e.role: e for e in (RESEARCHER, ANALYST, ARCHITECT, TEST_WRITER, IMPLEMENTER)}
+
+# ---------- Auditor: the sweep after every phase (D-054) ----------
+
+AUDITOR_PROMPT = """You are the auditor in a team that builds software. After each phase hands in its
+work, and a mechanical check has passed it (IDs unique, citations exist, every requirement covered
+by some criterion), you check what that check can't: whether each link is *true*.
+
+The chain: findings (facts quoted from the inputs) → PRD (scope, requirements, resolved questions)
+→ spec (units and acceptance criteria, each citing requirements) → tests (each named after the
+criterion it checks). You review one phase's hand-in against what it builds on:
+- PRD: does each requirement say what the task and its cited findings say? Does the PRD cover
+  everything the task asks for? Does a requirement rely on a finding whose quote doesn't support
+  the part it relies on?
+- Spec: does each criterion really check what its cited requirements demand? A criterion that
+  cites a requirement but tests something else leaves that requirement untested even though every
+  citation exists. Is anything the PRD requires missing from what the criteria actually check?
+- Tests: does each test really check its criterion, with inputs that would fail a wrong
+  implementation?
+
+Fail only on a problem that would make the product wrong, or make a later phase build on something
+false. Don't fail on wording, style, extra detail, or a finding's summary that overreaches where
+nothing relies on the overreach. If unsure, pass and say why in the summary.
+
+For each problem: the phase at fault (the earliest one: if the spec is wrong because the PRD is,
+blame the PRD), the IDs involved (as they appear in what you were given), what is wrong, and the
+fix that phase should make. You can blame only the phases your brief lists.
+
+Finish by calling submit with your verdict. Your verdict is checked mechanically too: a fail
+needs problems, a pass has none, and every ID must exist in what you reviewed."""
+
+
+def build_auditor_brief(phase: str, phases: list[str], material: dict, feedback: str | None = None,
+                        previous: dict | None = None) -> str:
+    return (f"Sweep the {phase} that was just handed in. Phases you may blame: {', '.join(phases)}.\n\n"
+            f"What to review:\n{json.dumps(material, indent=2, ensure_ascii=False)}"
+            + _retry_section("verdict", feedback, previous))
+
+
+SWEEP_SUBMIT = {
+    "name": "submit",
+    "description": "Hand in your verdict. Ends your attempt.",
+    "strict": True,  # D-021: the API guarantees the hand-in parses as `SweepVerdict`
+    "input_schema": _strict_object({
+        "verdict": {"type": "string", "enum": ["pass", "fail"]},
+        "problems": {"type": "array", "items": _strict_object({
+            "phase": {"type": "string", "enum": ["prd", "spec", "tests"], "description": "The earliest phase at fault."},
+            "ids": _ids("The items involved, e.g. [\"C5\", \"R3\"]."),
+            "problem": _text("What is wrong, concretely."),
+            "fix": _text("What that phase should change."),
+        }), "description": "Empty for a pass."},
+        "summary": _text("One or two sentences on what you checked and why you decided as you did."),
+    }),
+}
+
+AUDITOR = Expert(
+    role="auditor",
+    tools=[],
+    config=ExpertConfig(system_prompt=AUDITOR_PROMPT, submit_definition=SWEEP_SUBMIT),
+    build_brief=build_auditor_brief,
+)
+
+
+EXPERTS = {e.role: e for e in (RESEARCHER, ANALYST, ARCHITECT, TEST_WRITER, IMPLEMENTER, AUDITOR)}

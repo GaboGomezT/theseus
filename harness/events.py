@@ -135,6 +135,7 @@ class FaultInjected(EventBase):
     attempt: int
     fault: str                   # e.g. "drop-criterion"
     detail: str                  # e.g. "C2 removed from the implementer brief"
+    replacement: dict | None = None  # D-054: the hand-in as the fault rewrote it; audited and kept instead
 
 
 class AttemptEnded(EventBase):
@@ -402,7 +403,11 @@ class AttemptState(BaseModel):
 
     @property
     def submission(self) -> dict | None:
-        """The input of this attempt's submit call, read from the log (D-029)."""
+        """The input of this attempt's submit call, read from the log (D-029), or what a fault
+        rewrote it to (D-054)."""
+        replaced = [f.replacement for f in self.faults if f.replacement is not None]
+        if replaced:
+            return replaced[-1]
         calls = [s for s in self.steps if isinstance(s, ToolCall) and s.tool == "submit"]
         return calls[-1].input if calls else None
 

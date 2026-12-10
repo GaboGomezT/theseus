@@ -1228,3 +1228,24 @@ Implementation details presented with the chunk:
 **Defense:** "A finding travels by ID: quote → requirement → criterion → test → code. If it got lost, V6/V5 name the broken link when coverage drops, the trace shows where the chain stops, and the scenario check fails because the query returns the wrong orders."
 
 *Note (2026-12-10): the owner renamed the `full` variant to `end-to-end` (D-052, D-053 refer to it by its old name).*
+
+## D-054: An auditor agent sweeps after every phase; a failed sweep retries that phase or reopens an earlier one
+- **Date:** 2026-12-10
+- **Milestone:** M5
+- **Requirements:** A5, A7
+- **Status:** Accepted
+
+**Question:** How does an auditor catch what the deterministic rules can't (a criterion that cites a requirement but doesn't test it; a finding whose quote doesn't support its claim), and what re-runs when it does? V5 already catches a spec that drops a requirement outright, so the M5 case is the subtler one.
+
+**Options considered and decisions** (batched; defaults unless noted):
+1. **When:** (a) one sweep at the end over the whole chain; (b) **after every phase**. The owner chose (b): "That way we don't cause compounding errors… we're going to wrongly spend all of the tokens for the rest of the phases." Sweeps run after the PRD, the spec and each test suite, but not after each research call (the owner: "we don't need a sweep after every single research call"); the PRD's sweep checks the findings the PRD cites.
+2. **What it judges:** each link's faithfulness: findings' quotes support their claims, requirements reflect the task and what they cite, criteria really test the requirements they cite, tests really check their criteria. It names each problem, its IDs, and the phase at fault.
+3. **How:** an auditor agent (`claude-sonnet-5-5`, no tools, strict submit), run as a logged sub-task of the phase it reviews (`T2.A1`), with its own log trail. It's the second layer of the phase's audit: it only runs once the deterministic rules pass.
+4. **A failed sweep:** if it blames the phase it reviewed, that attempt is rejected and the phase retries with the auditor's feedback and its rejected hand-in (it counts toward the task's 3 attempts). If it blames an earlier phase, that phase is reopened with the feedback, later phase tasks are reopened, and the old unit tasks are superseded and rebuilt from the new spec. Upstream accepted work is kept.
+5. **Budget:** at most 3 sweeps per phase. The owner: "3 sweeps at most per phase." When a phase's budget is used, the task stops with a next action.
+6. **Staged scenario:** a new variant, `dropped-requirement`, whose task adds a date range; a logged fault rewrites the architect's first spec so the date criterion still cites the date requirement but tests something else.
+7. **Who sees it:** logged and acted on automatically; M6 streams it to the user.
+
+**Rationale:** The owner's choices above.
+
+**Defense:** "Rules check that every link exists; the auditor checks that each link is true. It reviews every phase before the next one spends tokens on it, and when it finds the fault upstream, only that phase and what was built on it run again."

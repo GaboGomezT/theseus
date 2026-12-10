@@ -101,6 +101,7 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 uv sync                                                    # install deps (Python >= 3.14)
 uv run pytest                                              # unit tests (tests/unit/, fake model, no API key needed)
 uv run --env-file .env main.py run filter_orders end-to-end # M3: PRD → gate → spec → one pair per unit, research delegated
+uv run --env-file .env main.py run filter_orders dropped-requirement  # M5: weakened spec caught by the auditor's sweep
 uv run --env-file .env main.py run filter_orders retry     # run a scenario variant against the real model
 uv run --env-file .env main.py run filter_orders impossible   # contradicting criteria → attempt limit, conflict flagged
 uv run --env-file .env main.py run filter_orders corrupted    # every submission broken → retry limit
@@ -116,7 +117,7 @@ uv run --env-file .env pytest tests/scenarios -v           # scenario (behaviour
 
 VS Code injects `.env` into its terminals automatically (`python.terminal.useEnvFile` in `.vscode/settings.json`); the code itself doesn't load `.env`. No linters are set up yet.
 
-## Current architecture (M3)
+## Current architecture (M5)
 
 The decisions behind each part are in `DECISIONS.md` (IDs in brackets).
 
@@ -125,6 +126,7 @@ The decisions behind each part are in `DECISIONS.md` (IDs in brackets).
 - `harness/agent_loop.py`: one attempt, the model ↔ tools loop; ends on `submit`, 30 turns, 5 minutes or an API failure; plain-text replies are nudged; brief API problems are retried by our code (SDK retries off), each logged as `api_retry`; a bug in our code is raised, not blamed on the expert; every turn and tool call is logged. An expert with a search cap gets the provider's web search (`max_uses` = cap; a nudge resets the provider's count, so ours spans the attempt), removed at the cap by an appended `tool_removal` message (never by editing `tools`); `pause_turn` is resumed as is [D-004, D-017, D-021, D-028, D-032, D-044].
 - `harness/experts.py`: each expert as data (prompt, tools, strict `submit`, brief builder) [D-007, D-019]. The researcher answers one delegated question from the input files, the existing code and the web (`fetch_url`, web search capped at 5 per attempt) [D-044, D-052]. The product analyst (PRD) and the architect (spec) read nothing directly [D-050, D-052]. Then the test writer and the implementer. `RESEARCH_TOOL` is the `research(question)` tool every M3 expert gets, up to 5 calls per attempt [D-051, D-052].
 - `harness/artifacts.py`: the research answer, PRD and spec models; the run-wide findings ledger rebuilt from the log; the deterministic rules V1–V8 (IDs, citations, verbatim excerpts, names, coverage, resolved questions, public interface); and the Markdown views `research.md`, `prd.md`, `spec.md` [D-038, D-039, D-043, D-050, D-052].
+- The auditor agent (`AUDITOR` in `experts.py`, D-054): every PRD, spec and test suite that passes its rules is swept by an auditor sub-task (`T2.A1`, …; no tools) that judges whether each link is true. Its verdict is checked by V9 (`audit_sweep` in `artifacts.py`), then decides the attempt; one `audit_completed` per attempt, after the sweep. A problem in the swept phase rejects the attempt with the auditor's feedback; at most 3 failed sweeps per phase. Blaming an earlier phase halts the run until reopen/supersede is built.
 - `harness/auditor.py`: deterministic audits in fresh copies with pytest: test suites (TS1–TS4, raising stub) and implementations (IM1–IM3, hidden tests, criteria-only feedback) [D-011, D-022].
 - `harness/orchestrator.py`: two plans. M1 (fault variants): T1 tests → T2 implementation. M3 (`end-to-end`): T1 analyst → PRD review gate (auto-approved and logged until M6) → T2 architect, then a test-writer + implementer pair per spec unit, created from the accepted spec as logged tasks. Any M3 expert's `research` call runs a researcher sub-task (`T1.R1`, …) synchronously under the same accept / retry / stop rules; its accepted findings join the ledger and are the tool result. A research call cut short by the API or a crash ends its caller's attempt uncharged. Planning is delegation, shown as the task board `tasks.md`. Briefs and audits are chosen per expert; retries of artifact experts get the feedback plus their rejected hand-in [D-012, D-023, D-027, D-037, D-043, D-051, D-052]. Each step of a task is chosen from the task's state as replayed from the log, so a fresh run and `resume` share one path [D-029]. API outages, refused requests and harness bugs end the run with a next action and aren't charged to the expert [D-028, D-033, D-034].
 - `harness/faults.py`: staged M2 failures (`tool-exception:<tool>`, `api-error:<status>`), each fired once per run and logged as `fault_injected`; the `crash-after-submit:<task>` and M1 faults live in the orchestrator [D-002, D-025, D-030].

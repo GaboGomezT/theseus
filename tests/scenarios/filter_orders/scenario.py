@@ -7,7 +7,7 @@ experts produce them at runtime.
 Each variant has an EXPECTED outcome. It checks the harness's decisions (which criterion
 was rejected, how the task ended), never the model's wording.
 
-Seven variants. Six exercise the M1/M2 plan with hand-written criteria:
+Eight variants. Six exercise the M1/M2 plan with hand-written criteria:
 - "retry":      C2 is dropped from every implementer brief, so attempt 1 misses it, the
                 auditor catches it, and the feedback alone gets it fixed (D-002, D-023).
 - "impossible": C5 contradicts C3. The implementer reports the conflict, which is recorded but
@@ -25,6 +25,10 @@ Seven variants. Six exercise the M1/M2 plan with hand-written criteria:
 And one runs the full M3 flow, where the experts produce the criteria:
 - "end-to-end": analyst → (auto-approved PRD gate) → architect → one test-writer + implementer pair
                 per spec unit, each able to delegate research as a sub-task (D-037, D-051, D-052).
+- "dropped-requirement": the same flow, for a task that adds a date range. A fault rewrites the
+                architect's first spec so the date criteria still cite the date requirement but test
+                something else. Every rule passes; the auditor's sweep of the spec catches it, and the
+                spec is retried before any unit is built (D-054).
 """
 
 from pathlib import Path
@@ -60,6 +64,15 @@ CRITERIA = [
     Criterion(id="C4", text="Results are sorted by id, ascending."),
 ]
 
+# D-054: the same task plus a date range, for the dropped-requirement variant.
+DATED_SIGNATURE = "filter_orders(status: str, created_from: str | None = None, created_to: str | None = None) -> list[dict]"
+DATED_GOAL = (
+    f"Implement `{DATED_SIGNATURE}` in `{MODULE}`. It reads the orders from `orders.json` "
+    "(in the same folder as the module) and returns the matching orders as dicts, unchanged. "
+    "When created_from and/or created_to are given (ISO dates, YYYY-MM-DD), only orders created on or "
+    "between those dates (inclusive, by the date part of created_at) are returned."
+)
+
 CONTRADICTION = Criterion(id="C5", text="An unknown status (one no order has) raises ValueError.")
 
 VARIANTS = {
@@ -72,6 +85,21 @@ VARIANTS = {
             "implementer": {"status": "accepted"},
             # D-053: the finding about "P" reached the code: a "paid" query includes the legacy orders
             "query": {"arg": "paid", "includes_ids": [4, 9]},
+        },
+    },
+    "dropped-requirement": {
+        "flow": "m3",
+        "goal": DATED_GOAL,
+        "input_files": INPUT_FILES + [SCHEMA],
+        "faults": ["weaken-criterion:date"],  # the architect's first spec: date criteria test something else
+        "expected": {
+            "run_status": "completed",
+            "faults_fired": ["weaken-criterion"],
+            "sweep_rejected": "T2",   # the auditor's sweep of the spec caught it, before any unit was built
+            "implementer": {"status": "accepted"},
+            # the date requirement reached the code: paid orders created 2025-11-02..2026-04-22 are 2 and 10
+            "query": {"arg": "paid", "kwargs": {"created_from": "2025-11-02", "created_to": "2026-04-22"},
+                      "equals_ids": [2, 10]},
         },
     },
     "retry": {

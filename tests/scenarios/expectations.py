@@ -25,16 +25,20 @@ def query_problems(state: RunState, run_dir: Path, query: dict) -> list[str]:
         return ["query: no accepted implementer to query"]
     folder = run_dir / (f"{impl.unit}/workspace" if impl.unit else "workspace")
     module = Path(impl.module or "").stem
+    kwargs = query.get("kwargs", {})
+    call = f"{impl.function}({query['arg']!r}" + "".join(f", {k}={v!r}" for k, v in kwargs.items()) + ")"
     code = (f"import json; from {module} import {impl.function} as f; "
-            f"print(json.dumps([o['id'] for o in f({query['arg']!r})]))")
+            f"print(json.dumps([o['id'] for o in f({query['arg']!r}, **{kwargs!r})]))")
     done = subprocess.run([sys.executable, "-c", code], cwd=folder, capture_output=True, text=True, timeout=30,
                           env=minimal_env())
     if done.returncode != 0:
-        return [f"query: {impl.function}({query['arg']!r}) failed: {done.stderr.strip().splitlines()[-1:]}"]
+        return [f"query: {call} failed: {done.stderr.strip().splitlines()[-1:]}"]
     ids = json.loads(done.stdout)
-    missing = [i for i in query["includes_ids"] if i not in ids]
+    missing = [i for i in query.get("includes_ids", []) if i not in ids]
     if missing:
-        return [f"query: {impl.function}({query['arg']!r}) returned ids {ids}, missing {missing}"]
+        return [f"query: {call} returned ids {ids}, missing {missing}"]
+    if "equals_ids" in query and sorted(ids) != sorted(query["equals_ids"]):
+        return [f"query: {call} returned ids {ids}, expected {query['equals_ids']}"]
     return []
 
 
@@ -65,7 +69,15 @@ def check(state: RunState, expected: dict, run_dir: Path | None = None) -> list[
     if expected.get("recovered_after_crash"):
         problems += crash_recovery_problems(state)
 
-    impl = next((t for t in state.tasks.values() if t.expert == "implementer"), None)
+    if "sweep_rejected" in expected:  # D-054: an auditor sweep of that task failed, and was acted on
+        task_id = expected["sweep_rejected"]
+        failed = [ts for ts in state.tasks.values() if ts.parent == task_id and ts.expert == "auditor"
+                  and any(a.audit and a.audit.verdict == "accept" and (a.submission or {}).get("verdict") == "fail"
+                          for a in ts.attempts)]
+        if not failed:
+            problems.append(f"no auditor sweep of {task_id} failed")
+
+    impl = next((t for t in reversed(state.tasks.values()) if t.expert == "implementer"), None)
     want = expected.get("implementer", {})
     if impl is None:
         return problems + ["no implementer task in the run"]
