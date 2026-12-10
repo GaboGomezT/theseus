@@ -61,8 +61,8 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 - Defend: "Which failures go to the model, which are retried by code, which stop the run? What does the harness believe about a task that died mid-attempt?"
 
 ### M3 Full phase flow with ≥3 experts · A1, A3
-- [ ] Plan → PRD → Spec → Implementation runs end to end
-- [ ] Each artifact can be traced to the task/attempt/expert that produced it and to the upstream artifact it was based on
+- [x] Plan → PRD → Spec → Implementation runs end to end (D-050)
+- [x] Each artifact can be traced to the task/attempt/expert that produced it and to the upstream artifact it was based on (D-038, D-048)
 - Defend: "Why this split of experts? What can each one do that the others can't?"
 
 ### M4 Research shapes the product · A1 · [E]
