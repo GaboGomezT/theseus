@@ -104,6 +104,8 @@ def render_task(t: TaskState, max_attempts: int, show_steps: bool) -> list[str]:
     lines = [f"{t.task_id} · {t.expert}{after} · {t.status.upper()}{outcome}"]
     if t.next_action:
         lines.append(f"  NEXT ACTION: {t.next_action}")
+    if t.unit:  # M3: built from a spec unit (D-037)
+        lines.append(f"  Unit {t.unit}: {t.function} in {t.module}")
     lines.append(f"  Goal: {t.goal}")
     for c in t.criteria:
         lines.append(f"  {c.id}: {c.text}")
@@ -132,6 +134,10 @@ def render_run(run: RunState, show_steps: bool = False) -> str:
         lines.append("")
         lines.append("─" * 72)
         lines.extend(render_task(t, run.max_attempts, show_steps))
+        for r in run.reviews:  # D-043, D-047
+            if r.task_id == t.task_id:
+                lines += ["", f"  REVIEW GATE ({r.gate}): {r.decision.upper()} by {r.by}. {r.reason}"]
+                lines += [f"    to confirm: {q}" for q in r.to_confirm]
     return "\n".join(lines)
 
 
@@ -154,6 +160,8 @@ def _trail_line(e) -> tuple[str, str | None]:
             return f"tool {e.tool} {flag} ({e.duration_s:.2f}s): {e.result[:100]!r}", e.traceback
         case ev.NudgeSent():
             return "nudge: no tool call, sent back to work", None
+        case ev.ReviewDecided():
+            return f"review gate {e.gate}: {e.decision} by {e.by}; {len(e.to_confirm)} item(s) to confirm", None
         case ev.ToolRemoved():
             return f"{e.tool} removed: {e.reason}", None
         case ev.ToolStarted():

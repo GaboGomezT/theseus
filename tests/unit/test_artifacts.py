@@ -281,3 +281,17 @@ def test_a_question_left_open_lists_no_requirements():
 def test_prd_question_ids_are_checked():
     result = audit_prd(prd(req(), questions=[question("Q1"), question("Q1")]), research(finding(), questions=("Q1",)))
     assert "V1: Q1 is used more than once" in result.evidence
+
+
+# ---------- Spec: V8, the task's public interface (D-050) ----------
+
+
+def test_a_spec_with_the_public_interface_is_accepted():
+    result = audit_spec(Spec(units=[unit(module="filter_orders")]), prd(req()), interface=("filter_orders", "filter_orders"))
+    assert result.verdict == "accept", result.evidence
+
+
+def test_a_spec_without_the_public_interface_is_rejected():
+    result = audit_spec(Spec(units=[unit(module="orders_api")]), prd(req()), interface=("filter_orders", "filter_orders"))
+    assert "V8: no unit implements the task's public interface: function 'filter_orders' in module 'filter_orders'" \
+        in result.evidence

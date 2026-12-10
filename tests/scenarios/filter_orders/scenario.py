@@ -7,7 +7,7 @@ experts produce them at runtime.
 Each variant has an EXPECTED outcome. It checks the harness's decisions (which criterion
 was rejected, how the task ended), never the model's wording.
 
-Six variants:
+Seven variants. Six exercise the M1/M2 plan with hand-written criteria:
 - "retry":      C2 is dropped from every implementer brief, so attempt 1 misses it, the
                 auditor catches it, and the feedback alone gets it fixed (D-002, D-023).
 - "impossible": C5 contradicts C3. The implementer reports the conflict, which is recorded but
@@ -22,6 +22,9 @@ Six variants:
 - "crash":      the process dies right after the implementer's submit is logged. `main.py resume`
                 audits that submission from the log, re-running nothing, and the run completes
                 (D-029, D-030).
+And one runs the full M3 flow, where the experts produce the criteria:
+- "full":       researcher → analyst → (auto-approved PRD gate) → architect → one test-writer +
+                implementer pair per spec unit (D-036, D-037, D-050).
 """
 
 from pathlib import Path
@@ -56,6 +59,11 @@ CRITERIA = [
 CONTRADICTION = Criterion(id="C5", text="An unknown status (one no order has) raises ValueError.")
 
 VARIANTS = {
+    "full": {
+        "flow": "m3",
+        "faults": [],
+        "expected": {"run_status": "completed", "implementer": {"status": "accepted"}},
+    },
     "retry": {
         "criteria": CRITERIA,
         "faults": ["drop-criterion:C2"],  # applied to the implementer's first brief only

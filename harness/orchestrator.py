@@ -1,6 +1,8 @@
 """The orchestrator: delegation, task tracking, auditing and re-running, in plain code (D-001, D-012).
 
-For M1 the plan is fixed (we play the planner): T1 test writer → T2 implementer (D-007).
+Two plans. M1 (the fault variants): we play the planner, T1 test writer → T2 implementer (D-007).
+M3 (D-036, D-037): T1 researcher → T2 product analyst → [PRD review gate] → T3 architect, then one
+test-writer + implementer pair per spec unit, created from the accepted spec and logged as tasks.
 Every decision is appended to the event log before anything acts on it (D-005), and the
 rules for accept / retry / stop are D-023.
 
@@ -15,7 +17,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
@@ -24,8 +26,10 @@ import anthropic
 
 from harness import events as ev
 from harness.agent_loop import AttemptContext, Limits, run_attempt
+from harness.artifacts import (Prd, Research, Spec, audit_prd, audit_research, audit_spec, render_plan, render_prd,
+                               render_spec, web_snapshots)
 from harness.auditor import AuditResult, audit_implementation, audit_test_suite
-from harness.experts import IMPLEMENTER, TEST_WRITER, Expert
+from harness.experts import ANALYST, ARCHITECT, EXPERTS, IMPLEMENTER, RESEARCHER, TEST_WRITER, Expert
 from harness.faults import ApiFault, ToolFault
 from harness.tools import Toolbox, sha256
 
@@ -53,6 +57,9 @@ API_HALTS = {
 }
 HARNESS_BUG_ACTION = "A bug in the harness stopped the run. Fix the bug shown in the traceback, then resume."
 
+AUTO_REVIEW = ("Review gate auto-approved: human review is deferred to M6 (D-043). "
+               "The open questions and assumptions below await confirmation (D-047).")
+
 
 class NotResumable(Exception):
     """The run can't be resumed (D-033); the message says why and what to do instead."""
@@ -78,6 +85,8 @@ class Scenario:
     input_files: list[Path]
     criteria: list[ev.Criterion]
     faults: list[str]
+    flow: str = "m1"          # "m1": fixed criteria, T1 tests → T2 code; "m3": research → PRD → spec → units
+    repo: Path | None = None  # the project's existing code, read-only for the architect (D-050)
 
     @classmethod
     def load(cls, module: ModuleType, variant: str) -> "Scenario":
@@ -85,7 +94,8 @@ class Scenario:
         return cls(
             name=module.NAME, variant=variant, goal=module.GOAL, module=module.MODULE,
             function=module.FUNCTION, input_files=module.INPUT_FILES,
-            criteria=v["criteria"], faults=v["faults"],
+            criteria=v.get("criteria", []), faults=v["faults"], flow=v.get("flow", "m1"),
+            repo=getattr(module, "REPO", None),
         )
 
     def corrupts_output(self) -> bool:
@@ -107,6 +117,21 @@ class Task:
     expert: Expert
     folder: str               # the expert's own folder inside the run (D-016)
     depends_on: list[str]
+    goal: str = ""
+    criteria: list[ev.Criterion] = field(default_factory=list)  # test writer and implementer only
+    module: str | None = None     # e.g. "filter_orders.py"
+    function: str | None = None
+    unit: str | None = None       # M3: the spec unit it builds
+
+
+def unit_tasks(n: int, unit, goal: str) -> list[Task]:
+    """D-037: the test-writer + implementer pair for the n-th spec unit (0-based)."""
+    tests, code = f"T{4 + 2 * n}", f"T{5 + 2 * n}"
+    criteria = [ev.Criterion(id=c.id, text=c.text) for c in unit.criteria]
+    common = dict(criteria=criteria, module=f"{unit.module}.py", function=unit.function, unit=unit.id,
+                  goal=f"Implement `{unit.signature}` in `{unit.module}.py`. It is part of this task: {goal}")
+    return [Task(tests, TEST_WRITER, f"{unit.id}/tests", ["T3"], **common),
+            Task(code, IMPLEMENTER, f"{unit.id}/workspace", [tests], **common)]
 
 
 class Orchestrator:
@@ -129,10 +154,19 @@ class Orchestrator:
         self.run_id = run_id or f"run-{datetime.now(UTC):%Y%m%d-%H%M%S}-{scenario.name}-{scenario.variant}"
         self.run_dir = runs_root / self.run_id
         self.log = ev.EventLog(self.run_dir, self.run_id)
-        self.tasks = [
-            Task("T1", TEST_WRITER, folder="tests", depends_on=[]),
-            Task("T2", IMPLEMENTER, folder="workspace", depends_on=["T1"]),
-        ]
+        if scenario.flow == "m3":
+            self.tasks = [
+                Task("T1", RESEARCHER, folder="research", depends_on=[], goal=scenario.goal),
+                Task("T2", ANALYST, folder="analyst", depends_on=["T1"], goal=scenario.goal),
+                Task("T3", ARCHITECT, folder="architect", depends_on=["T2"], goal=scenario.goal),
+            ]
+        else:
+            m1 = dict(goal=scenario.goal, criteria=scenario.criteria, module=scenario.module,
+                      function=scenario.function)
+            self.tasks = [
+                Task("T1", TEST_WRITER, folder="tests", depends_on=[], **m1),
+                Task("T2", IMPLEMENTER, folder="workspace", depends_on=["T1"], **m1),
+            ]
         self.current: tuple[str, int] | None = None  # (task, attempt) in progress, to locate errors and faults
         self.crash = crash or self.exit_now
 
@@ -175,9 +209,22 @@ class Orchestrator:
         self.emit(ev.RunStarted, scenario=f"{s.name}:{s.variant}", max_attempts=self.max_attempts,
                   max_turns=self.limits.max_turns, timeout_s=self.limits.timeout_s, faults=s.faults)
         for t in self.tasks:
-            self.emit(ev.TaskCreated, task_id=t.task_id, expert=t.expert.role, goal=s.goal,
-                      criteria=s.criteria, depends_on=t.depends_on)
+            self.create(t)
         return self.drive()
+
+    def create(self, t: Task) -> None:
+        self.emit(ev.TaskCreated, task_id=t.task_id, expert=t.expert.role, goal=t.goal, criteria=t.criteria,
+                  depends_on=t.depends_on, unit=t.unit, module=t.module, function=t.function)
+
+    def sync_tasks(self) -> None:
+        """D-029: tasks created during the run (the spec's units) come back from the log on a resume."""
+        known = {t.task_id for t in self.tasks}
+        for ts in self.state().tasks.values():
+            if ts.task_id not in known:
+                expert = EXPERTS[ts.expert]
+                folder = f"{ts.unit}/tests" if expert is TEST_WRITER else f"{ts.unit}/workspace"
+                self.tasks.append(Task(ts.task_id, expert, folder, ts.depends_on, goal=ts.goal, criteria=ts.criteria,
+                                       module=ts.module, function=ts.function, unit=ts.unit))
 
     def resume(self) -> ev.RunState:
         """D-029, D-033: continue a run from the last thing its log shows."""
@@ -211,12 +258,18 @@ class Orchestrator:
     def drive(self) -> ev.RunState:
         try:
             # Tasks are in dependency order, so the first stopped task blocks everything after it (D-023).
-            for i, t in enumerate(self.tasks):
+            # The list grows when the spec is accepted (D-037), so it's walked by index.
+            self.sync_tasks()
+            i = 0
+            while i < len(self.tasks):
+                t = self.tasks[i]
                 if not self.run_task(t):
                     not_started = [x.task_id for x in self.tasks[i + 1:]]
                     reason = f"{t.task_id} stopped" + (f"; {', '.join(not_started)} not started" if not_started else "")
                     self.emit(ev.RunEnded, status="stopped", reason=reason)
                     return self.state()
+                self.after_accepted(t)
+                i += 1
         except RunHalted as h:
             self.emit(ev.RunEnded, status=h.status, reason=h.reason, next_action=h.next_action)
             return self.state()
@@ -232,6 +285,67 @@ class Orchestrator:
         self.emit(ev.RunEnded, status="completed", reason="all tasks accepted")
         return self.state()
 
+    # ---------- Between tasks: views, the review gate, the spec's units (M3) ----------
+
+    def after_accepted(self, t: Task) -> None:
+        """What follows an accepted artifact. Safe to repeat on a resume: each step checks the log first."""
+        run = self.state()
+        if t.expert is RESEARCHER:
+            (self.run_dir / "plan.md").write_text(render_plan(self.hand_in(RESEARCHER, Research)))
+        elif t.expert is ANALYST:
+            prd = self.hand_in(ANALYST, Prd)
+            if not any(r.task_id == t.task_id for r in run.reviews):  # D-043, D-047: auto until M6
+                self.emit(ev.ReviewDecided, task_id=t.task_id, gate="prd", decision="approved", by="auto",
+                          reason=AUTO_REVIEW, to_confirm=[
+                              f"{q.id}: {q.text} → " + (f"assumed: {q.assumption}" if q.assumption.strip()
+                                                       else "left open") for q in prd.open_questions])
+            (self.run_dir / "prd.md").write_text(render_prd(prd, AUTO_REVIEW))
+        elif t.expert is ARCHITECT:
+            spec = self.hand_in(ARCHITECT, Spec)
+            (self.run_dir / "spec.md").write_text(render_spec(spec))
+            if not any(ts.unit for ts in run.tasks.values()):  # D-037: each unit's tasks, logged once
+                for n, unit in enumerate(spec.units):
+                    for pair in unit_tasks(n, unit, self.scenario.goal):
+                        self.create(pair)
+                        self.tasks.append(pair)
+
+    def hand_in(self, expert: Expert, model):
+        """The accepted hand-in of the task this expert did, from the log, as its artifact."""
+        for ts in self.state().tasks.values():
+            if ts.expert == expert.role and ts.status == "accepted":
+                a = next(a for a in ts.attempts if a.audit and a.audit.verdict == "accept")
+                return model.model_validate(a.submission)
+        raise LookupError(f"no accepted {expert.role} hand-in in the log")
+
+    @staticmethod
+    def previous_hand_in(attempts: list[ev.AttemptState]) -> dict | None:
+        """D-045, D-049, D-050: the last rejected hand-in, for the retry brief."""
+        return next((a.submission for a in reversed(attempts) if a.audit and a.audit.verdict == "reject"), None)
+
+    def brief_for(self, t: Task, attempts: list[ev.AttemptState], criteria: list[ev.Criterion]) -> str:
+        s = self.scenario
+        feedback = self.feedback_for(t, attempts)
+        if t.expert is RESEARCHER:
+            return RESEARCHER.build_brief(s.goal, [f.name for f in s.input_files], feedback=feedback,
+                                          previous=self.previous_hand_in(attempts))
+        if t.expert is ANALYST:
+            return ANALYST.build_brief(self.hand_in(RESEARCHER, Research), feedback, self.previous_hand_in(attempts))
+        if t.expert is ARCHITECT:
+            return ARCHITECT.build_brief(s.goal, self.hand_in(ANALYST, Prd), self.hand_in(RESEARCHER, Research),
+                                         feedback, self.previous_hand_in(attempts))
+        return t.expert.build_brief(t.goal, criteria, feedback)
+
+    def prepare_folder(self, t: Task, folder: Path) -> None:
+        """D-016, D-046, D-050: what each expert may read. Copied once (D-029)."""
+        s = self.scenario
+        if t.expert is ARCHITECT:
+            if s.repo and not any(folder.iterdir()):  # only the existing code, never the inputs
+                shutil.copytree(s.repo, folder, dirs_exist_ok=True)
+        elif "read_file" in t.expert.tools:
+            for f in s.input_files:
+                if not (folder / f.name).exists():
+                    shutil.copy(f, folder / f.name)
+
     # ---------- One task: attempts until accept or the limit (D-023) ----------
 
     def run_task(self, t: Task) -> bool:
@@ -239,12 +353,13 @@ class Orchestrator:
         s = self.scenario
         folder = self.run_dir / t.folder
         folder.mkdir(parents=True, exist_ok=True)
-        for f in s.input_files:  # D-016: inputs are copied into each expert's own folder (once: D-029)
-            if not (folder / f.name).exists():
-                shutil.copy(f, folder / f.name)
-        toolbox = Toolbox(folder, t.expert.tools, fault=self.tool_fault)
+        self.prepare_folder(t, folder)
+        web_dir = self.run_dir / "web" if "fetch_url" in t.expert.tools else None
+        if web_dir:
+            web_dir.mkdir(exist_ok=True)
+        toolbox = Toolbox(folder, t.expert.tools, fault=self.tool_fault, web_dir=web_dir)
         dropped = s.dropped_criteria() if t.expert is IMPLEMENTER else set()
-        brief_criteria = [c for c in s.criteria if c.id not in dropped]
+        brief_criteria = [c for c in t.criteria if c.id not in dropped]
 
         while True:
             task = self.state().tasks[t.task_id]
@@ -258,7 +373,7 @@ class Orchestrator:
                 continue
             if last and last.ended_by == "submitted" and last.audit is None:
                 self.current = (t.task_id, last.n)
-                self.audit(t, last.n, (last.submission or {}).get("files", []))
+                self.audit(t, last.n, last.submission or {})
                 continue
             if last and last.audit and last.audit.verdict == "accept":
                 counted = sum(a.charged for a in task.attempts)
@@ -273,7 +388,7 @@ class Orchestrator:
                 return False
 
             n = (last.n if last else 0) + 1
-            brief = t.expert.build_brief(s.goal, brief_criteria, self.feedback_for(t, task.attempts))
+            brief = self.brief_for(t, task.attempts, brief_criteria)
             self.current = (t.task_id, n)
             self.emit(ev.AttemptStarted, task_id=t.task_id, attempt=n, expert=t.expert.role, brief=brief)
             for c in sorted(dropped):
@@ -354,34 +469,43 @@ class Orchestrator:
             return ENDING_NOTES[a.ended_by]
         feedback = a.audit.feedback
         if t.expert is IMPLEMENTER:
-            known = {c.id for c in self.scenario.criteria}
+            known = {c.id for c in t.criteria}
             feedback += self.preserve_and_repair(self.failed_per_attempt(attempts), known)
         return feedback
 
-    def accepted_suite(self) -> tuple[Path, list[str]]:
-        """T1's accepted audit folder and test files, from the log (D-029: survives a resume)."""
-        t1 = self.state().tasks["T1"]
-        a = next(a for a in t1.attempts if a.audit and a.audit.verdict == "accept")
+    def accepted_suite(self, t: Task) -> tuple[Path, list[str]]:
+        """The implementer's test-writer task's accepted audit folder and test files, from the log (D-029)."""
+        tests = t.depends_on[0]
+        a = next(a for a in self.state().tasks[tests].attempts if a.audit and a.audit.verdict == "accept")
         files = (a.submission or {}).get("files", [])
-        return self.run_dir / "audit" / f"T1-attempt-{a.n}", [Path(f).name for f in files]
+        return self.run_dir / "audit" / f"{tests}-attempt-{a.n}", [Path(f).name for f in files]
 
-    def audit(self, t: Task, n: int, files: list[str]) -> AuditResult:
+    def audit(self, t: Task, n: int, submission: dict) -> AuditResult:
         s = self.scenario
+        files = submission.get("files", [])
         source = self.run_dir / t.folder
         audit_dir = self.run_dir / "audit" / f"{t.task_id}-attempt-{n}"
-        if t.expert is TEST_WRITER:
-            audit = audit_test_suite(source, files, audit_dir, s.input_files, s.module, s.function, s.criteria)
+        if t.expert is RESEARCHER:  # D-039: deterministic rules on the artifacts
+            audit = audit_research(Research.model_validate(submission), s.input_files,
+                                   web_snapshots(self.state(), self.run_dir / "web"))
+        elif t.expert is ANALYST:
+            audit = audit_prd(Prd.model_validate(submission), self.hand_in(RESEARCHER, Research))
+        elif t.expert is ARCHITECT:
+            audit = audit_spec(Spec.model_validate(submission), self.hand_in(ANALYST, Prd),
+                               interface=(Path(s.module).stem, s.function))
+        elif t.expert is TEST_WRITER:
+            audit = audit_test_suite(source, files, audit_dir, s.input_files, t.module, t.function, t.criteria)
             if audit.tests:  # D-019: built from what pytest collected, not from the model's claims
                 self.emit(ev.TestsWritten, task_id=t.task_id, attempt=n, files=files, tests=audit.tests)
         else:
-            suite_dir, suite_files = self.accepted_suite()
+            suite_dir, suite_files = self.accepted_suite(t)
             tamper = None
             if s.corrupts_output():
-                tamper = self.corrupt_output
+                tamper = lambda audit_dir: self.corrupt_output(t, audit_dir)  # noqa: E731
                 self.emit(ev.FaultInjected, task_id=t.task_id, attempt=n, fault="corrupt-output",
-                          detail=f"{s.module} replaced in the audit copy by a version that returns []")
+                          detail=f"{t.module} replaced in the audit copy by a version that returns []")
             audit = audit_implementation(source, files, suite_dir, suite_files, audit_dir,
-                                         s.input_files, s.module, s.criteria, tamper=tamper)
+                                         s.input_files, t.module, t.criteria, tamper=tamper)
         self.emit(ev.AuditCompleted, task_id=t.task_id, attempt=n, verdict=audit.verdict,
                   evidence=audit.evidence, failed_criteria=audit.failed_criteria, feedback=audit.feedback)
         return audit
@@ -418,14 +542,14 @@ class Orchestrator:
             and all(claim & f for f in failed)
         )
 
-    def corrupt_output(self, audit_dir: Path) -> None:
+    @staticmethod
+    def corrupt_output(t: Task, audit_dir: Path) -> None:
         """D-025 fault: the audited module always returns [], whatever the expert wrote."""
-        f = self.scenario.function
-        (audit_dir / self.scenario.module).write_text(f"def {f}(*args, **kwargs):\n    return []\n")
+        (audit_dir / t.module).write_text(f"def {t.function}(*args, **kwargs):\n    return []\n")
 
     def stop(self, t: Task, task: ev.TaskState) -> None:
         """D-023: say why the task stopped and what the user should do next, from the log."""
-        known = {c.id for c in self.scenario.criteria}
+        known = {c.id for c in t.criteria}
         history: list[str] = []          # per-attempt outcome, for the stop reason
         claimed: set[str] = set()        # criteria the expert has said conflict (D-027: recorded, never decisive)
         summary = ""

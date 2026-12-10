@@ -14,6 +14,7 @@ Acceptance is deterministic (D-039, D-043):
 - V5 every requirement is cited by at least one criterion
 - V6 every in-scope item is cited by at least one requirement
 - V7 every open question of the research reaches the PRD; an assumed answer is encoded by a requirement
+- V8 the spec has a unit with the public module and function the task names (D-050)
 Whether a citation is *faithful* is a judgment, left to the LLM auditor in M5.
 """
 
@@ -226,8 +227,11 @@ def audit_prd(prd: Prd, research: Research) -> AuditResult:
     return _result(problems, "PRD")
 
 
-def audit_spec(spec: Spec, prd: Prd) -> AuditResult:
-    """V1, V2, V4 and V5 on the architect's units and criteria."""
+def audit_spec(spec: Spec, prd: Prd, interface: tuple[str, str] | None = None) -> AuditResult:
+    """V1, V2, V4, V5 and V8 on the architect's units and criteria.
+
+    `interface` is the task's public (module, function), e.g. ("filter_orders", "filter_orders").
+    """
     criteria = [c for u in spec.units for c in u.criteria]
     problems = _check_ids([u.id for u in spec.units], "U") + _check_ids([c.id for c in criteria], "C")
     if not spec.units:
@@ -252,4 +256,51 @@ def audit_spec(spec: Spec, prd: Prd) -> AuditResult:
     for r in prd.requirements:
         if r.id not in cited:
             problems.append(f"V5: {r.id} is not covered by any criterion ({r.text})")
+
+    # V8: the contract the task names is the one that gets built (D-050)
+    if interface and not any((u.module, u.function) == interface for u in spec.units):
+        module, function = interface
+        problems.append(f"V8: no unit implements the task's public interface: function {function!r} "
+                        f"in module {module!r}")
     return _result(problems, "spec")
+
+
+# ---------- Markdown views (D-038: the hand-in is the source of truth; these are for people) ----------
+
+
+def _cites(ids: list[str]) -> str:
+    return f" [{', '.join(ids)}]" if ids else ""
+
+
+def render_plan(research: Research) -> str:
+    p = research.plan
+    lines = ["# Plan", "", f"**Goal:** {p.goal}", "", "## In scope"]
+    lines += [f"- **{i.id}** {i.text}{_cites(i.cites)}" for i in p.in_scope]
+    lines += ["", "## Out of scope"] + [f"- **{i.id}** {i.text}{_cites(i.cites)}" for i in p.out_of_scope]
+    lines += ["", "## Open questions"] + [f"- **{q.id}** {q.text}" for q in p.open_questions]
+    lines += ["", "## Findings"]
+    for f in research.findings:
+        lines += [f"- **{f.id}** {f.text}", f"  > {f.source.excerpt}", f"  — {f.source.location}"]
+    return "\n".join(lines) + "\n"
+
+
+def render_prd(prd: Prd, review: str | None = None) -> str:
+    lines = ["# PRD (draft)", ""]
+    if review:
+        lines += [f"*{review}*", ""]
+    lines.append("## Requirements")
+    for r in prd.requirements:
+        lines += [f"- **{r.id}** {r.text}{_cites(r.cites)}", f"  - why: {r.rationale}"]
+    lines += ["", "## Open questions (for the reviewer to confirm)"]
+    for q in prd.open_questions:
+        answer = f"assumed: {q.assumption}{_cites(q.requirements)}" if q.assumption.strip() else "left open"
+        lines += [f"- **{q.id}** {q.text}", f"  - {answer}"]
+    return "\n".join(lines) + "\n"
+
+
+def render_spec(spec: Spec) -> str:
+    lines = ["# Spec"]
+    for u in spec.units:
+        lines += ["", f"## {u.id}: `{u.module}.{u.function}`", "", f"`{u.signature}`", ""]
+        lines += [f"- **{c.id}** {c.text}{_cites(c.cites)}" for c in u.criteria]
+    return "\n".join(lines) + "\n"

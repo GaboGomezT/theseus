@@ -230,6 +230,80 @@ ANALYST = Expert(
 )
 
 
+# ---------- Architect (D-036, D-037, D-038, D-050) ----------
+
+ARCHITECT_PROMPT = """You are the architect in a team that builds software.
+You turn the approved PRD into a spec: units of work, each a Python module with one public
+function, and the acceptance criteria each unit must meet. Every unit goes to its own test writer
+and implementer, who see only that unit's interface and criteria, never the PRD or each other's
+work. So each criterion must be precise enough to test on its own.
+
+You get the task, the approved PRD (requirements R1, R2, ... and open questions with the
+assumptions to build on) and the research it rests on (findings F1, F2, ... quoting the sources),
+as JSON. Your workspace holds a read-only copy of the project's existing code, if there is any:
+use list_files and read_file to fit the spec to it. You never see the task's input files; their
+facts are in the findings.
+
+Units:
+- Number them U1, U2, ... Each has a module name (a valid Python name, no .py, unique per unit),
+  a function name, and a full signature with types.
+- The task names a public module and function: one unit must implement exactly that.
+- Keep units self-contained: a unit's module must not import another unit's module. A small task
+  is usually one unit.
+
+Criteria:
+- Number them C1, C2, ... across the whole spec. Each states one testable behaviour, with the
+  exact names and values from the findings (field names, codes, expected results).
+- Each cites the requirements it verifies. Every requirement must be verified by at least one
+  criterion. Build on the PRD's assumptions as written.
+
+Rules:
+- An audit checks your spec mechanically: unique IDs, valid names, citations that exist, every
+  requirement covered, the public interface present. If it rejects you, you get its feedback and
+  your previous spec: fix what it names and keep what was right.
+- Finish by calling submit with your units."""
+
+
+def build_architect_brief(goal: str, prd: Prd, research: Research, feedback: str | None = None,
+                          previous: dict | None = None) -> str:
+    """D-050: the task, the approved PRD and the research as JSON; on a retry, feedback plus the rejected spec."""
+    brief = (f"Write the spec for this task.\n\nTask:\n{goal}\n\n"
+             f"Approved PRD:\n{json.dumps(prd.model_dump(), indent=2, ensure_ascii=False)}\n\n"
+             f"Research it rests on:\n{json.dumps(research.model_dump(), indent=2, ensure_ascii=False)}")
+    if feedback:
+        brief += f"\n\nYour previous spec was rejected by the audit:\n{feedback}"
+    if previous is not None:
+        brief += f"\n\nYour previous spec:\n{json.dumps(previous, indent=2, ensure_ascii=False)}"
+    return brief
+
+
+SPEC_SUBMIT = {
+    "name": "submit",
+    "description": "Hand in your spec. Ends your attempt.",
+    "strict": True,  # D-021: the API guarantees the hand-in parses as `Spec`
+    "input_schema": _strict_object({
+        "units": {"type": "array", "items": _strict_object({
+            "id": _text("U1, U2, ..."),
+            "module": _text("Module name, a valid Python name without .py, e.g. \"filter_orders\"."),
+            "function": _text("The public function's name."),
+            "signature": _text("The full signature with types, e.g. \"filter_orders(status: str) -> list[dict]\"."),
+            "criteria": {"type": "array", "items": _strict_object({
+                "id": _text("C1, C2, ... unique across the spec."),
+                "text": _text("One testable behaviour, with exact names and values."),
+                "cites": _ids("IDs of the requirements it verifies, e.g. [\"R2\"]."),
+            })},
+        })},
+    }),
+}
+
+ARCHITECT = Expert(
+    role="architect",
+    tools=["read_file", "list_files"],  # read-only, on the existing code only (D-050)
+    config=ExpertConfig(system_prompt=ARCHITECT_PROMPT, submit_definition=SPEC_SUBMIT),
+    build_brief=build_architect_brief,
+)
+
+
 # ---------- Test writer (D-007, D-009, D-010, D-019) ----------
 
 TEST_WRITER_PROMPT = """You are the test writer in a team that builds software.
@@ -315,4 +389,4 @@ IMPLEMENTER = Expert(
 )
 
 
-EXPERTS = {e.role: e for e in (RESEARCHER, ANALYST, TEST_WRITER, IMPLEMENTER)}
+EXPERTS = {e.role: e for e in (RESEARCHER, ANALYST, ARCHITECT, TEST_WRITER, IMPLEMENTER)}

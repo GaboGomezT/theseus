@@ -83,6 +83,21 @@ class TaskCreated(EventBase):
     goal: str
     criteria: list[Criterion]
     depends_on: list[str] = []   # task_ids that must be accepted first (tests → implementation)
+    unit: str | None = None      # M3: the spec unit this task builds (D-037), e.g. "U1"
+    module: str | None = None    # its module file, e.g. "filter_orders.py"
+    function: str | None = None  # its public function
+
+
+class ReviewDecided(EventBase):
+    """A review gate's decision (D-043, D-047). Until M6 the PRD gate approves automatically."""
+
+    type: Literal["review_decided"] = "review_decided"
+    task_id: str                 # the task whose hand-in was reviewed, e.g. the analyst's
+    gate: str                    # e.g. "prd"
+    decision: Literal["approved"]
+    by: str                      # "auto" until M6; then the user
+    reason: str
+    to_confirm: list[str] = []   # the open questions and assumptions the reviewer is asked to confirm
 
 
 class TaskAccepted(EventBase):
@@ -273,6 +288,7 @@ Event = Annotated[
     | RunResumed
     | HarnessError
     | TaskCreated
+    | ReviewDecided
     | TaskAccepted
     | TaskStopped
     | AttemptStarted
@@ -394,6 +410,9 @@ class TaskState(BaseModel):
     goal: str
     criteria: list[Criterion]
     depends_on: list[str]
+    unit: str | None = None
+    module: str | None = None
+    function: str | None = None
     status: Literal["pending", "running", "accepted", "stopped"] = "pending"
     attempts: list[AttemptState] = []
     final_reason: str | None = None
@@ -412,6 +431,7 @@ class RunState(BaseModel):
     next_action: str | None = None
     harness_errors: list[HarnessError] = []
     resumes: list[RunResumed] = []
+    reviews: list[ReviewDecided] = []
     tasks: dict[str, TaskState] = {}        # insertion order = creation order
 
 
@@ -462,7 +482,11 @@ def replay(events: list[Event]) -> RunState:
                 run.tasks[e.task_id] = TaskState(
                     task_id=e.task_id, expert=e.expert, goal=e.goal,
                     criteria=e.criteria, depends_on=e.depends_on,
+                    unit=e.unit, module=e.module, function=e.function,
                 )
+            case ReviewDecided():
+                task(e.task_id)
+                run.reviews.append(e)
             case AttemptStarted():
                 t = task(e.task_id)
                 t.status = "running"

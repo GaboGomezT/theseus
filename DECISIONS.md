@@ -1141,3 +1141,24 @@ Implementation details presented with the chunk:
 **Consequences:** The analyst's brief is the accepted research as JSON; on a retry, the audit's feedback and the rejected PRD are added (as D-045 does for the researcher). Markdown views are for humans only.
 
 **Defense:** "The analyst reads the very artifact the audit accepted, so there's no rendering step where a fact could fall out between research and PRD."
+
+## D-050: The architect sees PRD + research, retries with its rejected spec, and keeps the scenario's public interface
+- **Date:** 2026-12-09
+- **Milestone:** M3
+- **Requirements:** A1, A3, A7
+- **Status:** Accepted
+
+**Question:** What the architect sees, what a retry gets, and who sets the public interface. (Batched; the owner confirmed all defaults.)
+
+**Options considered and decisions:**
+1. What it sees: (a) the PRD only (purest chain, but loses the exact values in findings); **(b) the PRD and the research as JSON, no tools** (precise criteria; facts still arrive only as findings); (c) plus `read_file` on the inputs (reopens D-046's leak). Chosen: (b).
+2. Retry: **the audit's feedback plus the rejected spec**, as D-045 and D-049.
+3. Public interface: (a) the architect chooses freely, V4 checks names only; **(b) the scenario's goal fixes the public module and function, and rule V8 checks the spec has a unit with them** (the hidden tests import a fixed `module.function`). Chosen: (b). Other units stay the architect's choice.
+
+**Rationale:** The owner: "confirm all."
+
+**Consequences:** The architect's criteria replace the scenario's hand-written ones as what the test writer and implementer work from; the scenario keeps its hidden tests as the ground truth.
+
+**Existing code (raised by the owner):** in an existing repo, the architect needs the code's current structure (modules, interfaces, conventions), and findings carry that poorly. First proposed as a deferred limitation; the owner then chose to build it now: "it's just adding another tool to architect, a read-only tool for the code base." So the architect gets `read_file` and `list_files` on a copy of the project's existing code (a scenario's optional `REPO` folder), and nothing else: the input files are not copied in, so product facts still arrive only as findings (D-046). Its reads are logged in its trail. Our scenarios start from an empty repo, so the folder is empty there.
+
+**Defense:** "The architect writes criteria from the findings the requirements cite, never from the sources. The public interface is fixed by the task, because that's the contract the hidden tests check."

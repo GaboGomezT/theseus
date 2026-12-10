@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from harness.artifacts import Prd, Research
 from harness.events import Criterion
-from harness.experts import ANALYST, EXPERTS, IMPLEMENTER, RESEARCHER, TEST_WRITER
+from harness.experts import ANALYST, ARCHITECT, EXPERTS, IMPLEMENTER, RESEARCHER, TEST_WRITER
 from harness.tools import TOOL_DEFINITIONS
 
 CRITERIA = [Criterion(id="C1", text="matches status"), Criterion(id="C2", text='"paid" matches "P"')]
@@ -183,3 +183,25 @@ def test_analyst_retry_gets_the_feedback_and_its_rejected_prd():
                                 previous=PRD_HAND_IN)
     assert "- V7: Q2 is not in the PRD's open questions" in retry
     assert json.loads(retry.split("Your previous PRD:\n", 1)[1]) == PRD_HAND_IN
+
+
+# ---------- Architect (D-050) ----------
+
+
+def test_architect_submit_matches_the_spec_artifact():
+    from harness.artifacts import Spec
+    _same_shape(ARCHITECT.config.submit_definition["input_schema"], Spec)
+
+
+def test_architect_reads_existing_code_but_cannot_write_run_or_fetch():
+    assert ARCHITECT.tools == ["read_file", "list_files"]
+
+
+def test_architect_brief_has_the_task_prd_and_research_and_on_retry_its_spec():
+    research, prd = Research.model_validate(HAND_IN), Prd.model_validate(PRD_HAND_IN)
+    brief = ARCHITECT.build_brief("Implement filter_orders", prd, research)
+    assert "Implement filter_orders" in brief and '"R1"' in brief and '"F1"' in brief
+    assert "rejected" not in brief
+    retry = ARCHITECT.build_brief("goal", prd, research, feedback="- V8: no unit", previous={"units": []})
+    assert "- V8: no unit" in retry
+    assert json.loads(retry.split("Your previous spec:\n", 1)[1]) == {"units": []}
