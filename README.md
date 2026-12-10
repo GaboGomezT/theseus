@@ -136,6 +136,17 @@ If the auditor finds a problem in the phase it reviewed, that phase is retried w
 
 Every design choice is logged with its reasoning in [DECISIONS.md](DECISIONS.md).
 
+### Agent hooks during execution
+
+The harness passes callbacks into a run, and they fire while the agents are working:
+
+| Hook | When it runs | Why |
+|---|---|---|
+| `journal` | Before a file edit | Records the intended change, so Theseus can recover if the process crashes around the write. [`test_crash_recovery.py`](tests/unit/test_crash_recovery.py) checks that an interrupted edit is applied exactly once after a resume. |
+| `fetched` | After a web page snapshot is saved | Records the URL and the content's hash, so a finding can be traced to the page the researcher saw. |
+| `on_event` | After a run event is saved | Queues the event, so the session can show progress. |
+| `reviewer` | When the PRD reaches human review | Waits for the user to approve it or request changes. |
+
 ## Limitations
 
 - **Python only.** Theseus writes Python and tests it with pytest. If you don't name a language, it uses Python. If you ask for another language, it offers to build the same thing in Python instead.

@@ -84,6 +84,7 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 ### M7 Safety / bonus (optional) · A10
 - [ ] The implementer's code runs in an isolated workspace
 - [ ] An attempt to read secrets is blocked and logged
+- [x] Agent hooks run during execution for edit journaling, web-source tracking, session progress, and human PRD review.
 - Defend: "What is your threat model for code the implementer writes and runs?"
 
 ### M8 Presentation · A9 · [E]
