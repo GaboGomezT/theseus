@@ -76,9 +76,9 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 - Defend: "How does the auditor detect what tests can't, and how do you decide what to invalidate?"
 
 ### M6 One streaming entry point for everything · A2, A6 · [E]
-- [ ] From a single session: submit a task, follow progress, inspect what was implemented, ask a question, request a change
-- [ ] Command approvals go through the orchestrator stream; no tool calls `input()`
-- [ ] A change request re-enters the flow at the right phase
+- [x] From a single session: submit a task, follow progress, inspect what was implemented, ask a question, request a change (D-056)
+- [x] Command approvals go through the orchestrator stream; no tool calls `input()` (the PRD gate and accepting the result, D-056)
+- [x] A change request re-enters the flow at the right phase (D-056)
 - Defend: "Where does an approval request go, and what state is the run in while it waits?"
 
 ### M7 Safety / bonus (optional) · A10
