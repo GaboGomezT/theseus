@@ -1,22 +1,36 @@
 # Theseus
 
+Theseus is a team of AI agents that builds what you describe, in the directory you run it in.
+
+You talk to one agent in your terminal. Behind it:
+- a product analyst writes a PRD and you review it;
+- an architect turns the PRD into a spec;
+- a test writer and an implementer build each unit of the spec.
+
+Researchers answer the team's questions from your files and the web. An auditor checks every phase before the next one builds on it. When the run is done, the result lands in your directory as tested Python code.
+
+The agents decide what to write. Plain Python code decides everything else: who works on what, what counts as done, when to retry and when to stop. Every step is recorded, so you can always see why something happened.
+
+## Why "Theseus"
+
 Claude Shannon built a mechanical mouse named Theseus that learned its way through a maze. It's one of the earliest learning machines, and the name fits agents finding their way through a task.
-
-Theseus is a team of agents that builds what you describe, in the directory you run it in. You talk to one orchestrator agent. Behind it, a product analyst writes a PRD, an architect turns it into a spec, and a test writer and an implementer build each unit. Researchers answer questions from your files and the web, and an auditor checks every phase before the next one builds on it. The delegation, task tracking, auditing and re-running are plain Python written for this project; a library only handles the calls to the model.
-
-It was built for Arkham's "Research Agent Teams" challenge ([CHALLENGE.md](CHALLENGE.md)).
 
 ## Install
 
-Theseus needs Python 3.14 and [uv](https://docs.astral.sh/uv/).
+You need Python 3.14, [uv](https://docs.astral.sh/uv/) and an Anthropic API key.
 
 ```bash
-uv tool install /path/to/this/repo
+uv tool install /path/to/theseus
+export ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-It reads your Anthropic API key from `ANTHROPIC_API_KEY`. It never reads your project's `.env`.
+Theseus reads the key from `ANTHROPIC_API_KEY`. It never reads your project's `.env`.
 
-An installed copy doesn't pick up later changes to the repo: reinstall with `uv tool install --reinstall /path/to/this/repo`, or install it with `--editable` while developing.
+To update an installed copy after pulling changes, reinstall it:
+
+```bash
+uv tool install --reinstall /path/to/theseus
+```
 
 ## Use
 
@@ -27,48 +41,144 @@ cd my-project
 theseus
 ```
 
-The prompt stays at the bottom, with a status bar under it: the phase bar (`PRD ▸ Review ▸ Spec ▸ Build ▸ Done`) and a spinner on whatever runs now. Outcomes print above it: ✓ accepted, ✗ rejected or stopped, ↻ a retry or a reopen.
+The prompt stays at the bottom of the screen, with a status bar under it. The status bar shows where the run is (`PRD ▸ Review ▸ Spec ▸ Build ▸ Done`) and a spinner on whatever is running now. Progress prints above the prompt, one line per outcome:
 
-Then talk to it:
+- **✓** a phase or unit was accepted;
+- **✗** something was rejected or stopped;
+- **↻** a retry, a reopened phase, or a change request.
 
-- **Describe what to build.** The run starts in the background, and its progress prints as it happens.
-- **Review the PRD.** The run pauses and the agent walks you through the questions the analyst resolved. Confirm them, or correct them in your own words.
-- **Ask questions** at any time, about the run or about your code and the problem. Research questions go to a researcher.
-- **Inspect** the PRD, the spec, the task board, the code or any expert's log trail.
-- **Request a change.** The agent says which phase it belongs to; only that phase and the work after it run again.
-- **Get the result.** When the run completes, its files are written into your directory and the agent tells you which. If you edited one of those files while the run worked, that file is held back until you say whether to overwrite it.
+A typical session:
 
-`theseus --list` lists the directory's runs, and `theseus --run <id>` reopens one, for example one waiting for your review.
+1. **Describe what to build.** For example: *"Add a function count_by_status() to store.py that counts the orders in orders.json by status."* The run starts in the background, and you can keep chatting.
+2. **Review the PRD.** The run pauses and the full PRD appears in a box. The agent then lists the questions the analyst had to settle on its own. Confirm them, or correct anything in your own words; a correction sends the PRD back to be rewritten.
+3. **Follow along, or ask.** Ask about progress, the spec, the code, or why something was retried. Questions about your code or the problem go to a researcher.
+4. **Get the result.** When the run completes, the new and changed files are written into your directory, and the agent tells you which ones. If you edited one of those files while the run was working, that file is held back until you say whether to overwrite it.
+5. **Ask for changes.** Describe what to change. Only the affected phase and the work built on it run again, and the new result is written the same way.
 
-## Where things go
+Theseus builds **Python only**. If you don't name a language, it uses Python. If you ask for another language, it offers to build the same thing in Python instead.
 
-The team works on copies. Each run is recorded in `.theseus/runs/<run_id>/` inside your directory, which git ignores:
+### Commands
+
+| Command | What it does |
+|---|---|
+| `theseus` | Start a session in the current directory |
+| `theseus --list` | List this directory's runs, with their status and task |
+| `theseus --run <run_id>` | Reopen a run: resume one you stopped (Ctrl-C included), answer a pending review, or ask about a finished one |
+| `exit` (or Ctrl-C / Ctrl-D) | Leave the session. A run that was working can be resumed later with `--run` |
+
+### Where things go
+
+The team works on copies of your files, never on your files directly. Each run is recorded in `.theseus/runs/<run_id>/` inside your directory, which git ignores:
 
 | Path | What it is |
 |---|---|
 | `events.jsonl` | The full record: every decision, model turn and tool call. Everything else is rebuilt from it. |
 | `tasks.md` | The task board: every task, who did it, its status and attempts |
-| `prd.md`, `spec.md`, `research.md` | The PRD, the spec and the findings ledger |
+| `prd.md`, `spec.md`, `research.md` | The PRD, the spec, and the research findings |
 | `U1/tests/`, `U1/workspace/` | Each unit's test suite and code (`U1.2/…` when a unit was rebuilt) |
 
-When a run completes, the accepted code and tests are copied into your directory at the paths the experts wrote them, relative to its root. A run reads at most 300 of your files, and skips `.env`, `.git`, `.venv`, `.theseus`, `node_modules` and files over 1 MB.
+A run reads at most 300 of your files. It skips `.env`, `.git`, `.venv`, `.theseus`, `node_modules` and files over 1 MB.
 
 ## How it works
 
-- **The orchestrator agent** (`harness/session.py`) is the front desk. Every action is a tool, and the harness, not the model, decides what runs next.
-- **The flow** (`harness/orchestrator.py`): PRD → review gate → spec → a test-writer + implementer pair per unit. Any expert can delegate a question to a researcher, as a logged sub-task.
-- **Auditing** happens in two layers. Deterministic rules check that every link exists (IDs, citations, verbatim quotes, coverage, tests that run). Then an auditor agent checks that each link is *true*. A problem in the phase it reviewed sends that phase back with the auditor's feedback; a problem in an earlier phase reopens that phase and rebuilds only what was built on it.
-- **The record** (`harness/events.py`): an append-only event log. A run's state is always rebuilt from it, so a run that crashed resumes from the last thing it shows.
+```mermaid
+flowchart TD
+    U([You, in the terminal]) <-->|chat, streamed| O[Orchestrator agent]
+    O -->|tools: start, status, show,<br/>review, change, research| H{{Harness: plain Python<br/>delegation · tracking · audits · retries}}
+    H --> PA[Product analyst<br/>writes the PRD]
+    PA --> G{{Your PRD review}}
+    G --> AR[Architect<br/>writes the spec]
+    AR --> TW[Test writer<br/>one suite per unit]
+    TW --> IM[Implementer<br/>one module per unit]
+    IM --> W[(Your directory)]
+    PA & AR & TW & IM -.->|"research(question)"| R[Researcher<br/>your files and the web]
+    PA & AR & TW -.->|each hand-in| A[Auditor agent<br/>sweeps the phase]
+    H <--> L[(events.jsonl<br/>append-only record)]
+```
 
-Every design choice is logged with its rationale in [DECISIONS.md](DECISIONS.md).
+**The orchestrator agent** is the front desk. Every action it takes is a tool call into the harness, and it can't skip a step, approve a review for you, or decide a retry. Its replies stream as they are written.
+
+**The harness** runs the flow. It hands each task to an expert with a written brief, tracks every task and attempt, audits each hand-in, and decides whether to accept it, retry it or stop. When it retries, it sends the audit's feedback and the rejected hand-in back to the expert. Each task has a fixed budget of 3 attempts.
+
+**The experts** each have their own prompt, tools and folder:
+
+| Expert | Does | Can use |
+|---|---|---|
+| Product analyst | Turns your task into a PRD: scope, requirements, resolved questions | research |
+| Architect | Turns the PRD into a spec: units, interfaces, test criteria | research |
+| Test writer | Writes a pytest suite for one unit | its folder, research |
+| Implementer | Writes the module for one unit | its folder, Python (no secrets), research |
+| Researcher | Answers one question, citing exact quotes as numbered findings | your files, the web |
+| Auditor | Judges whether each link holds: findings → requirements → spec → tests | what it's shown |
+
+**Auditing has two layers:**
+- **Rules written in code** check that every link exists: IDs, citations, quotes that match their source word for word, coverage, and tests that run. Code is checked in a fresh copy against the accepted tests plus hidden ones.
+- **The auditor agent** then checks that each link is *true*. For example, a criterion might cite the right requirement but test something else.
+
+If the auditor finds a problem in the phase it reviewed, that phase is retried with its feedback. If the problem started in an earlier phase, the harness reopens that phase. It then rebuilds only the work that depended on it.
+
+**Findings travel.** A fact a researcher finds gets a number (`F2`). The requirement that relies on it cites `F2`, the test criterion cites the requirement, and the test checks the criterion. You can trace any finding into the code.
+
+**Failures are sorted:**
+- A broken tool call goes back to the model as an error it can fix.
+- A brief API outage is retried by the harness, without using up the expert's attempts.
+- A crash leaves the record intact, and `--run` resumes from the last step the record shows as finished.
+
+Every design choice is logged with its reasoning in [DECISIONS.md](DECISIONS.md).
 
 ## Development
 
+### Unit tests
+
 ```bash
 uv sync
-uv run pytest                                        # unit tests, with a fake model (no API calls)
-uv run --env-file .env main.py run filter_orders end-to-end   # a scripted scenario against the real model
-uv run main.py show runs/<run_id>                    # the readable record of a run
+uv run pytest
 ```
 
-The scenarios in `tests/scenarios/` stage failures (a dropped criterion, a crash, an API outage, a weakened spec) and check that the harness recovers as designed. [AGENTS.md](AGENTS.md) has the full command list, the architecture and the progress checklist.
+The unit tests (`tests/unit/`) use a scripted fake model. They make no API calls and need no key.
+
+### Scenario tests
+
+Scenarios run the whole team against the real model, so they cost API calls. Each one has a fixed task, input files and an expected outcome, and some stage a failure on purpose. All of them use the same task: implement `filter_orders(status)` over a small `orders.json`, where some old orders use the legacy status code `"P"` instead of `"paid"`.
+
+Run all of them, or one:
+
+```bash
+uv run --env-file .env pytest tests/scenarios -v
+uv run --env-file .env pytest tests/scenarios -v -k crash
+```
+
+Or run one variant from the development CLI, and read its record:
+
+```bash
+uv run --env-file .env main.py run filter_orders end-to-end
+uv run main.py show runs/<run_id>                      # the readable record
+uv run main.py show runs/<run_id> --expert implementer # one expert's log trail
+uv run main.py show runs/<run_id> --trace F2           # a finding's path into the code
+```
+
+The full flow (PRD, review, spec, units):
+
+| Variant | What happens | What it shows |
+|---|---|---|
+| `end-to-end` | The whole flow on the task. The inputs include `orders_schema.md`, which says `"P"` means paid. | Research shapes the product: the finding about `"P"` is cited by a requirement, then a criterion, then a test. Calling the generated `filter_orders("paid")` returns the legacy orders 4 and 9. |
+| `dropped-requirement` | The task adds a date range. The architect's first spec is quietly weakened, so its date criteria no longer test dates. Its tests would still pass. | The auditor's sweep of the spec catches it before any unit is built. The spec is redone, and the generated code returns exactly orders 2 and 10 for the date range. |
+
+Implementation only (a test writer, then an implementer, with fixed criteria):
+
+| Variant | What happens | What it shows |
+|---|---|---|
+| `retry` | The implementer's first brief leaves out criterion C2 (`"paid"` also matches `"P"`). | The audit fails C2 on attempt 1. The retry gets that feedback, and a later attempt is accepted. |
+| `impossible` | The criteria contradict each other: an unknown status must return `[]` (C3) and also raise an error (C5). | No attempt can pass. The task stops at its 3-attempt limit, and the next action names both C3 and C5. |
+| `corrupted` | Every submission is broken in its audit copy. | Nothing the expert does can fix it, so the attempt limit ends the run with a stop reason and a next action. |
+| `tool-error` | The first file edit of the run raises an exception. | The error goes back to the model, which recovers. The traceback is logged and the run completes. |
+| `api-error` | The first model call fails with an overloaded error (529). | The harness retries the call itself, without using up an attempt. The retry is logged and the run completes. |
+| `crash` | The process dies right after the implementation is handed in, before it's audited. | Resuming continues from the record. The hand-in is audited once, nothing is redone, and the run completes. From the CLI, finish it with `uv run --env-file .env main.py resume runs/<run_id>`. |
+
+To run a session on a scenario's inputs instead of the current directory:
+
+```bash
+uv run --env-file .env main.py chat --scenario filter_orders
+```
+
+[AGENTS.md](AGENTS.md) has the full command list and the project's progress checklist.
