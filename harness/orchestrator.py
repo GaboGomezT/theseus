@@ -34,8 +34,8 @@ from harness.agent_loop import AttemptContext, Limits, run_attempt
 from harness.artifacts import (PHASES, Prd, ResearchAnswer, Spec, SweepVerdict, audit_prd, audit_research, audit_spec,
                                audit_sweep, findings_of, ledger, render_prd, render_research, render_spec,
                                web_snapshots)
-from harness.auditor import AuditResult, audit_implementation, audit_test_suite, copy_inputs, input_name
-from harness.project import hashes, project_files
+from harness.auditor import EarlierSuite, AuditResult, audit_implementation, audit_test_suite, copy_inputs, input_name
+from harness.project import hashes, project_files, unit_outputs
 from harness.report import render_board
 from harness.experts import (ANALYST, ARCHITECT, AUDITOR, EXPERTS, IMPLEMENTER, RESEARCH_CALLS_PER_ATTEMPT,
                              RESEARCH_TOOL, RESEARCHER, TEST_WRITER, Expert)
@@ -519,8 +519,28 @@ class Orchestrator:
         s = self.scenario
         if t.expert is RESEARCHER and s.repo:  # D-052 (6): only researchers read the existing code
             shutil.copytree(s.repo, folder, dirs_exist_ok=True)
+        if "read_file" in t.expert.tools and t.unit:  # D-060: a unit starts from the units accepted before it
+            for path, source in self.earlier_units(t):
+                if not (folder / path).exists():  # copied once; on a resume, the expert's own edits stay
+                    (folder / path).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(source, folder / path)
         if "read_file" in t.expert.tools:  # D-057: in a project run, the project's files, with their paths
             copy_inputs([f for f in s.input_files if not (folder / s.input_name(f)).exists()], s.input_root, folder)
+
+    def earlier_units(self, t: Task) -> list[tuple[str, Path]]:
+        """D-060: the accepted files of the units built before t's unit, at their delivery paths."""
+        if self.scenario.flow != "m3" or not t.unit:
+            return []
+        outputs = unit_outputs(self.state(), self.run_dir, flat=self.scenario.input_root is None, before=t.unit)
+        return [(o.path, o.source) for o in outputs]
+
+    def earlier_suites(self, t: Task) -> list[EarlierSuite]:
+        if self.scenario.flow != "m3" or not t.unit:
+            return []
+        run = self.state()
+        outputs = unit_outputs(run, self.run_dir, flat=self.scenario.input_root is None, before=t.unit)
+        return [EarlierSuite(o.path, o.unit, run.tasks[o.task_id].criteria)
+                for o in outputs if o.expert == "test_writer"]
 
     # ---------- One task: attempts until accept or the limit (D-023) ----------
 
@@ -711,7 +731,8 @@ class Orchestrator:
                                interface=(Path(s.module).stem, s.function) if s.module else None)  # D-057
         elif t.expert is TEST_WRITER:
             audit = audit_test_suite(source, files, audit_dir, s.input_files, t.module, t.function, t.criteria,
-                                     input_root=s.input_root)
+                                     input_root=s.input_root, base=self.earlier_units(t),
+                                     reserved={e.path: e.unit for e in self.earlier_suites(t)})
             if audit.tests:  # D-019: built from what pytest collected, not from the model's claims
                 self.emit(ev.TestsWritten, task_id=t.task_id, attempt=n, files=files, tests=audit.tests)
         else:
@@ -722,7 +743,8 @@ class Orchestrator:
                 self.emit(ev.FaultInjected, task_id=t.task_id, attempt=n, fault="corrupt-output",
                           detail=f"{t.module} replaced in the audit copy by a version that returns []")
             audit = audit_implementation(source, files, suite_dir, suite_files, audit_dir,
-                                         s.input_files, t.module, t.criteria, tamper=tamper, input_root=s.input_root)
+                                         s.input_files, t.module, t.criteria, tamper=tamper, input_root=s.input_root,
+                                         base=self.earlier_units(t), earlier=self.earlier_suites(t))
         if audit.verdict == "accept" and s.flow == "m3" and t.expert.role in SWEPT:
             audit = self.sweep(t, n, audit)  # D-054: one audit_completed per attempt, after the sweep
         self.emit(ev.AuditCompleted, task_id=t.task_id, attempt=n, verdict=audit.verdict,

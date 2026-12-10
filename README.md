@@ -115,6 +115,8 @@ flowchart TD
 - **Rules written in code** check that every link exists: IDs, citations, quotes that match their source word for word, coverage, and tests that run. Code is checked in a fresh copy against the accepted tests plus hidden ones.
 - **The auditor agent** then checks that each link is *true*. For example, a criterion might cite the right requirement but test something else.
 
+**Units build on each other.** Each unit starts from the files of the units accepted before it, so it can reuse their code instead of duplicating it. Its audit also runs their tests: if its files break an earlier unit, the attempt is rejected and retried. The last unit's audit therefore runs every accepted suite against exactly the files you receive.
+
 If the auditor finds a problem in the phase it reviewed, that phase is retried with its feedback. If the problem started in an earlier phase, the harness reopens that phase. It then rebuilds only the work that depended on it.
 
 **Findings travel.** A fact a researcher finds gets a number (`F2`). The requirement that relies on it cites `F2`, the test criterion cites the requirement, and the test checks the criterion. You can trace any finding into the code.

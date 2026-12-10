@@ -1334,24 +1334,24 @@ Implementation details presented with the chunk:
 
 **Rationale:** The owner: "Whatever someone asks for, it should immediately default to Python and reject trying to do something else that isn't Python, because that's its limitations and it won't be able to." The experts write Python modules and the audits run pytest, so any other language couldn't pass an audit. "I don't want to get too much into it": a prompt rule, not a code check.
 
-## D-060: Check the assembled project before "completed", and repair what clashes
+## D-060: Each unit builds on the units accepted before it, and keeps their tests passing
 - **Date:** 2026-12-11
 - **Milestone:** M5/M6 (closes a gap the evaluator reproduced)
 - **Requirements:** A5, A7
-- **Status:** Accepted
+- **Status:** Accepted (replaces this entry's first version, an end-of-run assembly check that reopened the work at fault)
 
-**Question:** Each unit was audited alone, in its own folder. Nothing checked the units together, so two units could each write a `conversion.py` with different contents: both passed, the run said "all tasks accepted", and in the delivered project one overwrote the other and an accepted test failed. What should happen before a run is called complete?
+**Question:** Each unit was audited alone, in its own folder. Nothing checked the units together, so two units could each write a `conversion.py` with different contents: both passed, the run said "all tasks accepted", and in the delivered project one overwrote the other and an accepted test failed.
 
-**Decision:** Option B, repair automatically.
-1. When every task is accepted, the harness stages the combined project in a fresh folder: the input files (in a project run, the user's directory as it is then), plus every accepted unit's files at the paths they will be delivered to. The same list feeds delivery, so what is checked is what is written.
-2. Two units writing the same path with different contents is a collision, named with its path, units and tasks.
-3. Every accepted suite runs together against the staged project.
-4. The result is logged (`assembly_checked`, with each staged file's hash). Only a passing check leads to `completed`.
-5. On a failure, the work at fault is reopened with the check's findings as feedback, and the run carries on:
-   - two units' own modules clash: the spec is reopened (the architect chose those names);
-   - a helper or test file clashes: the later unit's implementer or test writer is reopened (they chose that name; a reopened test writer's implementer rebuilds too);
-   - a test fails with no clash: the implementer of the unit that owns that test is reopened.
-   Other units stay accepted.
-6. At most 3 failed checks per run (counted since the last change request); then the run stops with the findings and a next action.
+**Options considered:**
+- A. Stage the combined project at the end, check for clashes and run every suite; stop if it fails.
+- B. The same check, but reopen the work at fault and carry on.
+- C. The owner's proposal: each unit starts from the files of the units accepted before it, so unit 2 sees unit 1's `conversion.py` and builds on it.
 
-**Rationale:** The owner chose B over stopping at the first failure. The defensible statement: "When Theseus reports successful delivery, the accepted suites have passed against the files the user receives." The repair goes to whoever chose the clashing name: the spec only names each unit's module, so helper names are the implementer's.
+**Decision:** C, with three adjustments:
+1. The accepted files go into each later unit's own folder (from the run's record), never into the user's directory mid-run; the user's directory still changes once, at the end (D-058).
+2. Each unit's audit copy holds the project's files, the earlier units' accepted files and its own; the earlier units' suites run with its own. If its files break an earlier unit, the attempt is rejected with feedback naming that unit and its failing tests, and the normal retry loop repairs it (IM4). A test writer may not replace an earlier unit's suite (TS1).
+3. What is delivered is the same list, in build order, so it is exactly what the last unit's audit ran every accepted suite against.
+
+Each unit's starting point is rebuilt from the log, so resume and change requests (which supersede units and rebuild them) start from the right files.
+
+**Rationale:** The owner: "every time a unit is finished, write the files it created, and then the second unit rereads the directory and starts from there. That way, unit 2 would see that there's already a conversion.py, and it would build on top of that instead of creating its own." It prevents the clash instead of detecting it afterwards, and the repair is the retry loop every task already has. The statement it lets the owner defend: "When Theseus reports successful delivery, the accepted suites have passed against the files the user receives." Cost: units run one after another (they already did), which rules out building units in parallel.

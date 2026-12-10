@@ -59,6 +59,39 @@ class Write:
     conflict: bool     # the project's file changed since the run read it
 
 
+@dataclass
+class Output:
+    """One accepted unit file, at the path it is delivered to."""
+
+    path: str
+    source: Path
+    task_id: str
+    unit: str
+    expert: str
+
+
+def unit_outputs(run: ev.RunState, run_dir: Path, flat: bool = False, before: str | None = None) -> list[Output]:
+    """D-060: every live accepted unit's files, in build order. Each unit builds on the ones before it, so
+    where two write the same path, the later one's file is the one it was audited with, and delivered.
+    `before`: only the units built before that one. `flat`: scenario runs keep only file names."""
+    order: list[str] = []
+    for t in run.tasks.values():
+        if t.unit and t.status != "superseded" and t.unit not in order:
+            order.append(t.unit)
+    if before is not None:
+        order = order[:order.index(before)] if before in order else order
+    out = []
+    for unit in order:
+        for t in run.tasks.values():
+            if t.unit != unit or t.status != "accepted" or t.expert not in ("test_writer", "implementer"):
+                continue
+            a = [a for a in t.attempts if a.audit and a.audit.verdict == "accept"][-1]
+            folder = run_dir / (t.folder or f"{t.unit}/{'tests' if t.expert == 'test_writer' else 'workspace'}")
+            for name in (a.submission or {}).get("files", []):
+                out.append(Output(Path(name).name if flat else name, folder / name, t.task_id, unit, t.expert))
+    return out
+
+
 def result_plan(run: ev.RunState, run_dir: Path, project: Path) -> list[Write]:
     """What accepting the result would write: every live accepted test suite and implementation.
     A file counts as the user's edit if it differs from what the run read and from what an earlier
@@ -66,22 +99,20 @@ def result_plan(run: ev.RunState, run_dir: Path, project: Path) -> list[Write]:
     read = dict(run.project_files or {})
     for w in run.written:
         read |= w.hashes
+    final: dict[str, Path] = {}
+    for o in unit_outputs(run, run_dir):  # D-060: a later unit's file is the one the combined audit used
+        final[o.path] = o.source
     plan: list[Write] = []
-    for t in run.tasks.values():
-        if t.status != "accepted" or t.expert not in ("test_writer", "implementer"):
-            continue
-        a = [a for a in t.attempts if a.audit and a.audit.verdict == "accept"][-1]
-        folder = run_dir / (t.folder or f"{t.unit}/{'tests' if t.expert == 'test_writer' else 'workspace'}")
-        for name in (a.submission or {}).get("files", []):
-            source, dest = folder / name, project / name
-            new = source.read_text()
-            if not dest.exists():
-                status, conflict = "new", name in read
-            else:
-                current = dest.read_text(errors="replace")
-                status = "same" if current == new else "changed"
-                conflict = status == "changed" and read.get(name) != sha256(current)
-            plan.append(Write(name, source, status, conflict))
+    for name, source in final.items():
+        dest = project / name
+        new = source.read_text()
+        if not dest.exists():
+            status, conflict = "new", name in read
+        else:
+            current = dest.read_text(errors="replace")
+            status = "same" if current == new else "changed"
+            conflict = status == "changed" and read.get(name) != sha256(current)
+        plan.append(Write(name, source, status, conflict))
     return plan
 
 
