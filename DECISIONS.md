@@ -1333,3 +1333,25 @@ Implementation details presented with the chunk:
 **Decision:** Python only, stated in the prompts. The orchestrator agent assumes Python when no language is named. It refuses a request for another language or a non-Python stack, offers the Python version, and starts no run until the user agrees. The analyst doesn't treat the language as an open question.
 
 **Rationale:** The owner: "Whatever someone asks for, it should immediately default to Python and reject trying to do something else that isn't Python, because that's its limitations and it won't be able to." The experts write Python modules and the audits run pytest, so any other language couldn't pass an audit. "I don't want to get too much into it": a prompt rule, not a code check.
+
+## D-060: Check the assembled project before "completed", and repair what clashes
+- **Date:** 2026-12-11
+- **Milestone:** M5/M6 (closes a gap the evaluator reproduced)
+- **Requirements:** A5, A7
+- **Status:** Accepted
+
+**Question:** Each unit was audited alone, in its own folder. Nothing checked the units together, so two units could each write a `conversion.py` with different contents: both passed, the run said "all tasks accepted", and in the delivered project one overwrote the other and an accepted test failed. What should happen before a run is called complete?
+
+**Decision:** Option B, repair automatically.
+1. When every task is accepted, the harness stages the combined project in a fresh folder: the input files (in a project run, the user's directory as it is then), plus every accepted unit's files at the paths they will be delivered to. The same list feeds delivery, so what is checked is what is written.
+2. Two units writing the same path with different contents is a collision, named with its path, units and tasks.
+3. Every accepted suite runs together against the staged project.
+4. The result is logged (`assembly_checked`, with each staged file's hash). Only a passing check leads to `completed`.
+5. On a failure, the work at fault is reopened with the check's findings as feedback, and the run carries on:
+   - two units' own modules clash: the spec is reopened (the architect chose those names);
+   - a helper or test file clashes: the later unit's implementer or test writer is reopened (they chose that name; a reopened test writer's implementer rebuilds too);
+   - a test fails with no clash: the implementer of the unit that owns that test is reopened.
+   Other units stay accepted.
+6. At most 3 failed checks per run (counted since the last change request); then the run stops with the findings and a next action.
+
+**Rationale:** The owner chose B over stopping at the first failure. The defensible statement: "When Theseus reports successful delivery, the accepted suites have passed against the files the user receives." The repair goes to whoever chose the clashing name: the spec only names each unit's module, so helper names are the implementer's.
