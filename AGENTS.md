@@ -66,8 +66,8 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 - Defend: "Why this split of experts? What can each one do that the others can't?"
 
 ### M4 Research shapes the product · A1 · [E]
-- [ ] An input file hides a detail (e.g. an unexpected field name in a mock DB)
-- [ ] You can trace the research finding → the spec line that cites it → a query against the generated API that works because of it
+- [x] An input file hides a detail (e.g. an unexpected field name in a mock DB) (D-053)
+- [x] You can trace the research finding → the spec line that cites it → a query against the generated API that works because of it (`show --trace`, D-053)
 - Defend: "How does a finding travel to the implementer, and how would you notice if it got lost?"
 
 ### M5 Cross-phase audit: tests pass but the result is wrong · A5, A7 · [E]
