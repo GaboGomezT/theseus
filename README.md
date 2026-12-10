@@ -108,6 +108,14 @@ flowchart TD
 
 **The harness** runs the flow. It hands each task to an expert with a written brief, tracks every task and attempt, audits each hand-in, and decides whether to accept it, retry it or stop. When it retries, it sends the audit's feedback and the rejected hand-in back to the expert. Each task has a fixed budget of 3 attempts.
 
+It's a custom, lower-level harness built directly on the Anthropic SDK, with no agent framework ([D-001](DECISIONS.md)). The SDK only sends requests and returns responses. Here is one model turn of an attempt ([`harness/agent_loop.py`](harness/agent_loop.py)):
+1. Theseus sends the expert's conversation so far through the SDK, and gets back the model's reply, usually a tool call such as `edit_file` or `research`.
+2. Theseus dispatches that tool itself, confined to the expert's folder, and logs the call.
+3. It adds the tool's result to the conversation, and the next turn starts with it.
+4. Theseus decides when the attempt ends: on `submit`, or at a limit of 30 turns, 5 minutes or an API failure.
+
+The orchestrator then applies its own rules to the attempt: the audit, then accept, retry or stop, and recovery after a crash. None of that is left to the model or the SDK.
+
 **The experts** each have their own prompt, tools and folder:
 
 | Expert | Does | Can use |
@@ -128,6 +136,13 @@ flowchart TD
 If the auditor finds a problem in the phase it reviewed, that phase is retried with its feedback. If the problem started in an earlier phase, the harness reopens that phase. It then rebuilds only the work that depended on it.
 
 **Findings travel.** A fact a researcher finds gets a number (`F2`). The requirement that relies on it cites `F2`, the test criterion cites the requirement, and the test checks the criterion. You can trace any finding into the code.
+
+**Findings are the run's memory.** Take one finding through a run:
+1. While writing the PRD, the product analyst asks a researcher what the order statuses mean. The researcher finds that the legacy status `"P"` means `"paid"`, and quotes the line that says so.
+2. Once the research is accepted, the finding goes into the run's findings ledger with a run-wide ID, e.g. `F1`.
+3. When the architect starts, Theseus puts the whole ledger in its brief automatically. The architect can cite `F1` in the spec without asking a researcher again. So does every expert after it. [`test_each_brief_carries_what_it_builds_on`](tests/unit/test_m3_flow.py) checks that the findings reach the architect's brief.
+
+The ledger is rebuilt from the run's record. Reopening the same run, with `theseus --run`, reconstructs it with the same IDs. A fresh run starts with its own, empty ledger.
 
 **Failures are sorted:**
 - A broken tool call goes back to the model as an error it can fix.
