@@ -90,14 +90,6 @@ Requirement tags refer to the lists above. Each milestone ends with a question t
 - [x] Low-level harness: a custom agent loop on the plain Anthropic SDK (D-001). Theseus dispatches every tool call, ends each attempt, and applies its own audit, retry and recovery rules.
 - Defend: "What is your threat model for code the implementer writes and runs?"
 
-### M8 Presentation · A9 · [E]
-- [ ] Rehearsed live run with a forced audit failure + re-run and a change request
-- [ ] Live Q&A answered through the system
-- [ ] Architecture walkthrough grounded in that run's records
-- [ ] Total and per-stage elapsed time reported
-- [ ] One limitation, with a concrete mitigation
-- Defend (live): "Why did you re-run that task, and what changed on the second attempt?"
-
 ## Commands
 
 ```bash
