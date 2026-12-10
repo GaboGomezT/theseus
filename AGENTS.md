@@ -16,7 +16,7 @@ An interview challenge: build a multi-agent "Research Agent Teams" harness (Plan
 
 ## Requirements
 
-**[A] The challenge's explicit requirements** (summarized from the challenge doc; the original text is in `CHALLENGE.md`, and it wins if the two disagree):
+**[A] The challenge's explicit requirements** (summarized from the challenge doc, which wins if the two disagree):
 - **A1** Planning → PRD → Spec → Implementation flow, producing a minimum viable solution; research on files or the web
 - **A2** All interaction goes through a streaming orchestrator agent
 - **A3** The orchestrator has ≥3 expert agents (the choice of roles is evaluated)
